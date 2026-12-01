@@ -307,6 +307,17 @@ model WhatsappConnection {
   automation           Boolean   @default(true)
   lastError            String?
   lastWebhookAt        DateTime?
+  /// embedded_signup (OAuth de Meta) | manual (el socio pega phone_number_id, waba_id y su token).
+  connectionMethod     String    @default("embedded_signup")
+  /// App Secret de la app de Meta del socio (cifrado AES-256-GCM). Solo si su token es de otra app distinta a la de LYRA.
+  appSecretEncrypted   String?   @db.Text
+  /// Token de verificación que LYRA generó para el webhook de esta conexión (no es una credencial de Meta).
+  webhookVerifyToken   String?
+  verifiedName         String?
+  lastVerifiedAt       DateTime?
+  webhookSubscribedAt  DateTime?
+  /// true si Meta aceptó mandar los mensajes de esta WABA al webhook de LYRA (override_callback_uri).
+  webhookOverride      Boolean   @default(false)
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
 

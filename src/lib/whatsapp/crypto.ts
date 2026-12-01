@@ -42,3 +42,52 @@ export function decryptWhatsappToken(value: string) {
   decipher.setAuthTag(Buffer.from(tagText, "base64url"));
   return Buffer.concat([decipher.update(Buffer.from(encryptedText, "base64url")), decipher.final()]).toString("utf8");
 }
+
+/** `true` si hay una clave de cifrado válida configurada (sin lanzar). */
+export function whatsappEncryptionReady() {
+  try {
+    tokenEncryptionKey();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** appsecret_proof de Meta: HMAC-SHA256 del token con el App Secret, en hex. */
+export function appSecretProof(accessToken: string, appSecret: string) {
+  return createHmac("sha256", appSecret).update(accessToken).digest("hex");
+}
+
+/**
+ * Token de verificación del webhook para una conexión. No depende de la base de datos:
+ * `lyra_wh_<nonce>.<firma>`, firmado con una subclave derivada de WHATSAPP_TOKEN_ENCRYPTION_KEY.
+ * Así Meta puede verificar el webhook (GET hub.challenge) antes de que la conexión exista.
+ */
+function verifyTokenKey() {
+  return createHmac("sha256", tokenEncryptionKey()).update("lyra:whatsapp:webhook-verify:v1").digest();
+}
+
+export function mintWebhookVerifyToken() {
+  const nonce = randomBytes(12).toString("hex");
+  const signature = createHmac("sha256", verifyTokenKey()).update(nonce).digest("hex").slice(0, 32);
+  return `lyra_wh_${nonce}.${signature}`;
+}
+
+export function isMintedWebhookVerifyToken(token: string | null | undefined) {
+  const match = /^lyra_wh_([0-9a-f]{24})\.([0-9a-f]{32})$/.exec(token ?? "");
+  if (!match) return false;
+  let expected: Buffer;
+  try {
+    expected = Buffer.from(createHmac("sha256", verifyTokenKey()).update(match[1]).digest("hex").slice(0, 32));
+  } catch {
+    return false;
+  }
+  return timingSafeEqual(expected, Buffer.from(match[2]));
+}
+
+/** Compara dos textos en tiempo constante (con hash para no filtrar la longitud). */
+export function safeEqualText(a: string, b: string) {
+  const left = createHmac("sha256", "lyra-compare").update(a).digest();
+  const right = createHmac("sha256", "lyra-compare").update(b).digest();
+  return timingSafeEqual(left, right);
+}

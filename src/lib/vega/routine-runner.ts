@@ -7,6 +7,7 @@
 //    corren un turno completo de Vega (presupuesto de la Fase 3) y obedecen la política
 //    de la Fase 5: los envíos se quedan como tarjetas pendientes de confirmación.
 import { sendWhatsappReminder } from "@/lib/ai/composio";
+import { sendMetaWhatsapp } from "@/lib/whatsapp/meta-business";
 import { runUserTool, userAccount } from "@/lib/ai/composio-user";
 import { chargeCredits, creditPrices, refundCharge } from "@/lib/credits";
 import { getPrisma } from "@/lib/prisma";
@@ -93,7 +94,10 @@ async function notifyOwner(user: RoutineUser, heading: string, text: string) {
     if (sent.ok) channels.push("correo");
   }
   if (user.vegaWhatsapp) {
-    const sent = await sendWhatsappReminder(user.vegaWhatsapp, heading, text).catch(() => ({ sent: false as const }));
+    // Primero desde el número propio del socio (solo si su ventana de 24 h con ese chat está abierta);
+    // si no, con la plantilla de recordatorio del número de LYRA, como antes.
+    const own = await sendMetaWhatsapp(user.id, user.vegaWhatsapp, { text: `*${heading}*\n${text}`.slice(0, 4000) }).catch(() => ({ ok: false as const }));
+    const sent = own.ok ? { sent: true as const } : await sendWhatsappReminder(user.vegaWhatsapp, heading, text).catch(() => ({ sent: false as const }));
     if (sent.sent) channels.push("WhatsApp");
   }
   return channels;

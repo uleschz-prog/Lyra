@@ -476,7 +476,7 @@ export async function saveVegaWhatsapp(phone: string | null) {
 export async function connectVegaApp(toolkit: UserToolkit) {
   const user = await vegaUser();
   if (!user || !isUserToolkit(toolkit)) return { ok: false as const, error: "No disponible." };
-  if (toolkit === "whatsapp") return { ok: true as const, url: "/dashboard/super-agent" };
+  if (toolkit === "whatsapp") return { ok: true as const, url: "/dashboard/whatsapp" };
   const origin = process.env.NEXT_PUBLIC_APP_URL?.trim() || `https://${(await headers()).get("host")}`;
   forgetConnections(user.id);
   return userConnectUrl(user.id, toolkit, `${origin}/dashboard/super-agent?conexion=${toolkit}`);
