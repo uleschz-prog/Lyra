@@ -53,11 +53,12 @@ function actionSummary(kind: string, payload: unknown) {
 /** Mensajes del socio: su WhatsApp responde como Vega Bot; «confirmar»/«cancelar» decide la última acción pendiente. */
 async function handleOwner(connection: WhatsappConnection, inbound: WhatsappInbound): Promise<string> {
   const user = connection.user;
+  // Registra el mensaje entrante del socio (abre la ventana de 24 h) antes de responder.
+  const ownerChat = await ensureOwnerChat(connection, inbound.from);
   if (!canUseVega(user)) {
     await sendMetaWhatsapp(connection.userId, inbound.from, { text: "Para platicar con Vega desde WhatsApp activa una membresía." });
     return "owner-no-vega";
   }
-  const ownerChat = await ensureOwnerChat(connection, inbound.from);
 
   const decision = inbound.text.trim().toLowerCase();
   if (ownerChat.lastPendingActionId && (decision === "confirmar" || decision === "cancelar")) {

@@ -152,6 +152,39 @@ La conexión usa el flujo oficial Meta Embedded Signup para WhatsApp Business Co
 
 Configura en Meta una app de negocio con Embedded Signup, una configuración de alta de WhatsApp, las URLs/dominos HTTPS permitidos y el webhook `https://TU_DOMINIO/api/whatsapp/webhook`. Suscribe los eventos de mensajes y estados de entrega, y configura la verificación de webhook. En Vercel define `META_APP_ID`, `META_APP_SECRET`, `NEXT_PUBLIC_META_APP_ID`, `NEXT_PUBLIC_META_EMBEDDED_SIGNUP_CONFIG_ID`, `META_GRAPH_API_VERSION`, `NEXT_PUBLIC_META_GRAPH_API_VERSION`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_TOKEN_ENCRYPTION_KEY` y `CRON_SECRET`. Genera el token de cifrado con `openssl rand -hex 32`; mantenlo estable entre despliegues y no lo guardes en el repositorio. La app y los permisos de Meta deben tener la revisión/acceso de proveedor que corresponda antes de habilitar a usuarios externos.
 
+### Conexión manual por socio (mientras no hay Embedded Signup)
+
+Mientras el negocio de LYRA no esté verificado en Meta (y no sea Tech Provider), Embedded Signup no está disponible para socios externos. Cada socio conecta **su propio número** en `/dashboard/whatsapp` (también desde Super agente → Conexiones → WhatsApp Business) pegando `phone_number_id`, `waba_id`, un token permanente de usuario del sistema y, si el token es de su propia app, el App Secret de esa app.
+
+Al conectar, LYRA:
+
+1. Valida formatos y llama a Meta: `GET /{phone_number_id}` (el token ve el número) y `GET /{waba_id}/phone_numbers` (el número es de esa WABA).
+2. Comprueba el App Secret con `appsecret_proof`. Sin App Secret, el token debe ser de la app de LYRA (se prueba con `WHATSAPP_APP_SECRET`), porque Meta firma cada webhook con el secreto de la app dueña de la suscripción.
+3. Suscribe la app a la WABA con `POST /{waba_id}/subscribed_apps`, enviando `override_callback_uri` = `NEXT_PUBLIC_APP_URL/api/whatsapp/webhook` y un token de verificación generado por LYRA. Si Meta no acepta el desvío, reintenta sin él; si tampoco, guarda la conexión y la pantalla muestra los pasos manuales (URL y token de verificación).
+4. Cifra token y App Secret con AES-256-GCM (`WHATSAPP_TOKEN_ENCRYPTION_KEY`) y guarda la fila `WhatsappConnection` con `connectionMethod = "manual"`. El token nunca se devuelve al navegador.
+
+«Probar conexión» repite `GET /{phone_number_id}`. «Desconectar» borra la conexión y sus conversaciones en LYRA; no quita la suscripción en la app de Meta del socio.
+
+Embedded Signup sigue enchufable: usa la misma tabla con `connectionMethod = "embedded_signup"` (`connectMetaWhatsapp`); cuando esté disponible solo cambia cómo se obtiene el token.
+
+**Webhook único** (`/api/whatsapp/webhook`):
+
+- GET acepta `WHATSAPP_VERIFY_TOKEN` o un token de verificación emitido por LYRA (firmado con una subclave de `WHATSAPP_TOKEN_ENCRYPTION_KEY`).
+- POST verifica `X-Hub-Signature-256` con `WHATSAPP_APP_SECRET` o con el App Secret de las conexiones cuyo `metadata.phone_number_id` viene en el payload. Una firma de socio solo autoriza los números de ese socio; así nadie puede inyectar mensajes a otra cuenta.
+- Enruta cada mensaje por `metadata.phone_number_id`, es idempotente por `waMessageId` (único) y actualiza estados (`sent → delivered → read`, `failed`) solo de mensajes de esa conexión y sin retroceder.
+
+**Ventana de 24 horas:** `sendMetaWhatsapp` la aplica en todos los caminos (Vega, bandeja, programados, agente). Fuera de la ventana solo salen plantillas aprobadas; un texto libre devuelve un error claro. Los avisos de rutinas al socio salen de su propio número si su chat está dentro de la ventana; si no, siguen saliendo con la plantilla del número de LYRA (Composio), como antes.
+
+#### Pasos en Meta para un socio
+
+1. En [developers.facebook.com](https://developers.facebook.com) crea una app de tipo **Negocios** ligada a tu portafolio de Meta Business y agrega el producto **WhatsApp**.
+2. En WhatsApp → Configuración de la API, agrega y verifica tu número. Copia el **identificador del número de teléfono** (`phone_number_id`) y el **identificador de la cuenta de WhatsApp Business** (`waba_id`).
+3. En Configuración del negocio → Usuarios → **Usuarios del sistema**, crea un usuario del sistema (administrador), asígnale tu app y tu cuenta de WhatsApp (control total) y genera un token **sin vencimiento** con los permisos `whatsapp_business_messaging` y `whatsapp_business_management`.
+4. Copia el **App Secret** de tu app (Configuración de la app → Básica).
+5. En LYRA, ve a `/dashboard/whatsapp`, pega los datos y pulsa «Comprobar y conectar». Si la pantalla muestra pasos de webhook, configúralos en WhatsApp → Configuración de tu app y suscribe el campo `messages`.
+
+Límites mientras el negocio no esté verificado: Meta restringe cuántas conversaciones iniciadas por el negocio se pueden abrir y cuántos números se pueden registrar; los valores de cada cuenta se ven en WhatsApp Manager. Las plantillas necesitan aprobación de Meta y Meta cobra los mensajes según su tarifa vigente.
+
 La bandeja de LYRA atiende conversaciones individuales. Los mensajes de texto libre solo se envían dentro de la ventana de atención de Meta de 24 horas; después se requiere una plantilla aprobada. Los envíos programados exigen confirmar el consentimiento del contacto y vuelven a verificar la baja, el bloqueo, la conexión, la ventana y el estado de la plantilla al ejecutarse. No hay campañas masivas. Los seguimientos sugeridos por Vega se notifican al socio; deben revisarse y programarse desde la bandeja.
 
 La programación se ejecuta mediante `/api/whatsapp/scheduled/run` cada minuto. El cron de un minuto requiere Vercel Pro; en Hobby no se puede desplegar esa frecuencia. La sincronización histórica de conversaciones de WhatsApp Business no está incluida: la bandeja comienza a registrar los mensajes recibidos después de vincular el número.
