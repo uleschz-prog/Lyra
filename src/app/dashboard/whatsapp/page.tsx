@@ -9,6 +9,7 @@ import { getCurrentUser } from "@/lib/auth/profile";
 import { canUseVega } from "@/lib/vega/access";
 import { whatsappEncryptionReady } from "@/lib/whatsapp/crypto";
 import { lyraWebhookUrl, manualConnectionStatus } from "@/lib/whatsapp/manual-connection";
+import { getReplySettings } from "@/lib/whatsapp/reply-settings";
 
 export const metadata: Metadata = {
   title: "WhatsApp Business",
@@ -24,6 +25,7 @@ export default async function WhatsappPage() {
   const proto = store.get("x-forwarded-proto") ?? "https";
   const webhookUrl = lyraWebhookUrl(host ? `${proto}://${host}` : null);
   const status = allowed ? await manualConnectionStatus(user.id) : null;
+  const replySettings = status?.connected ? await getReplySettings(user.id) : null;
 
   return (
     <div className="mx-auto w-full max-w-4xl">
@@ -37,7 +39,7 @@ export default async function WhatsappPage() {
           Conectar tu WhatsApp Business está incluido en cualquier membresía activa.
         </p>
       ) : (
-        <WhatsappConnect initialStatus={status} webhookUrl={webhookUrl} encryptionReady={whatsappEncryptionReady()} />
+        <WhatsappConnect initialStatus={status} initialReplySettings={replySettings} webhookUrl={webhookUrl} encryptionReady={whatsappEncryptionReady()} />
       )}
     </div>
   );

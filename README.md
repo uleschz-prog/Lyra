@@ -173,6 +173,15 @@ Embedded Signup sigue enchufable: usa la misma tabla con `connectionMethod = "em
 - POST verifica `X-Hub-Signature-256` con `WHATSAPP_APP_SECRET` o con el App Secret de las conexiones cuyo `metadata.phone_number_id` viene en el payload. Una firma de socio solo autoriza los números de ese socio; así nadie puede inyectar mensajes a otra cuenta.
 - Enruta cada mensaje por `metadata.phone_number_id`, es idempotente por `waMessageId` (único) y actualiza estados (`sent → delivered → read`, `failed`) solo de mensajes de esa conexión y sin retroceder.
 
+**Reglas de respuesta de Vega** (`/dashboard/whatsapp` → «¿A quién le responde Vega?»). Pensado para números personales conectados con coexistencia (WhatsApp Business app): los mensajes **siempre se guardan** en la bandeja, pero Vega solo contesta si el remitente pasa la regla de la conexión.
+
+- `replyMode`: `ALL` (todos), `ALLOWLIST` (solo la lista) o `BLOCKLIST` (todos menos la lista). La lista vive en `WhatsappReplyContact` (número canónico, etiqueta opcional, máximo 200).
+- **Defaults:** las conexiones que ya existían quedan en `ALL` (la migración no cambia su comportamiento). Las conexiones **nuevas** nacen en `ALLOWLIST` con la lista vacía: Vega no responde a nadie hasta que el socio elija contactos. Volver a conectar una conexión existente no toca su modo ni su lista.
+- **Pausa:** el interruptor «Vega pausada» usa `WhatsappConnection.automation`: se recibe y se guarda todo, pero Vega no responde (tampoco confirma bajas).
+- **Siempre pasan:** los mensajes del propio socio (su número / `vegaWhatsapp`) hablan con Vega sin importar la regla. Las bajas («stop», «baja»…) siempre se registran, aunque a ese contacto no se le conteste.
+- **Números de México:** Meta puede mandar el mismo celular como `521` + 10 dígitos o `52` + 10 dígitos. `src/lib/whatsapp/phone.ts` usa una forma canónica (`52` + 10) para reglas, dueño y chats, y busca los chats guardados por ambas variantes; los envíos van siempre a `52` + 10. Otros países se comparan dígito por dígito (los ajustes de prefijo de Brasil o Argentina no se corrigen).
+- **Relevo (coexistencia):** si Meta manda `smb_message_echoes` (lo que el socio escribe a mano en la app WhatsApp Business), el mensaje se guarda como saliente `owner_app`, el chat registra `lastOwnerMessageAt` y Vega se calla en ese chat durante `handoffHours` (por defecto 12; opciones 0, 6, 12, 24 y 72). Requisitos de Meta: el número debe estar en modo coexistencia y la app de Meta debe estar suscrita al campo `smb_message_echoes`. Si Meta solo manda el `user_id` del contacto (sin teléfono), el eco no se puede ligar a un chat y se ignora. Sin ecos, el relevo no actúa: la lista de contactos es la protección principal.
+
 **Ventana de 24 horas:** `sendMetaWhatsapp` la aplica en todos los caminos (Vega, bandeja, programados, agente). Fuera de la ventana solo salen plantillas aprobadas; un texto libre devuelve un error claro. Los avisos de rutinas al socio salen de su propio número si su chat está dentro de la ventana; si no, siguen saliendo con la plantilla del número de LYRA (Composio), como antes.
 
 #### Pasos en Meta para un socio

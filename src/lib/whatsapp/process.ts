@@ -10,6 +10,9 @@ import { decideAction } from "@/lib/vega/decide";
 import { prepareVegaTurn, runVegaTurn } from "@/lib/vega/turn";
 import { normalizePhone } from "@/lib/whatsapp/crypto";
 import { isWhatsappOptOut, type WhatsappInbound } from "@/lib/whatsapp/parse";
+import { samePhone } from "@/lib/whatsapp/phone";
+import { replyGate } from "@/lib/whatsapp/reply-rules";
+import { findChatByPhone } from "@/lib/whatsapp/reply-settings";
 import { sendMetaWhatsapp } from "@/lib/whatsapp/meta-business";
 import { splitWhatsappText } from "@/lib/whatsapp/send";
 
@@ -25,6 +28,9 @@ export const connectionSelect = {
   status: true,
   automation: true,
   lastError: true,
+  replyMode: true,
+  handoffHours: true,
+  replyContacts: { select: { phone: true } },
   user: { select: { id: true, name: true, role: true, package: true, suspendedUntil: true, vegaWhatsapp: true } },
 } satisfies Prisma.WhatsappConnectionSelect;
 
@@ -129,10 +135,7 @@ async function ensureOwnerChat(connection: WhatsappConnection, phone: string) {
 async function notifyOwner(connection: WhatsappConnection, text: string) {
   const owner = connection.ownerPhone ?? normalizePhone(connection.user.vegaWhatsapp);
   if (!owner) return;
-  const ownerChat = await getPrisma().whatsappChat.findUnique({
-    where: { connectionId_phone: { connectionId: connection.id, phone: owner } },
-    select: { lastInboundAt: true, optedOutAt: true },
-  });
+  const ownerChat = await findChatByPhone(connection.id, owner, { lastInboundAt: true, optedOutAt: true });
   if (
     !ownerChat?.lastInboundAt
     || ownerChat.optedOutAt
@@ -183,26 +186,40 @@ async function applyEffects(connection: WhatsappConnection, chat: { id: string; 
 async function handleProspect(connection: WhatsappConnection, inbound: WhatsappInbound, messageRowId: string): Promise<string> {
   const prisma = getPrisma();
   const now = new Date();
-  const existing = await prisma.whatsappChat.findUnique({
-    where: { connectionId_phone: { connectionId: connection.id, phone: inbound.from } },
-    select: { id: true, optedOutAt: true },
-  });
+  // Meta puede escribir el mismo número de México como 521… o 52…: reutilizamos el chat ya guardado.
+  const existing = await findChatByPhone(connection.id, inbound.from, { id: true, phone: true, optedOutAt: true, lastOwnerMessageAt: true });
+  const chatPhone = existing?.phone ?? inbound.from;
   const chat = await prisma.whatsappChat.upsert({
-    where: { connectionId_phone: { connectionId: connection.id, phone: inbound.from } },
-    create: { userId: connection.userId, connectionId: connection.id, phone: inbound.from, name: inbound.name, lastInboundAt: now },
+    where: { connectionId_phone: { connectionId: connection.id, phone: chatPhone } },
+    create: { userId: connection.userId, connectionId: connection.id, phone: chatPhone, name: inbound.name, lastInboundAt: now },
     update: { name: inbound.name ?? undefined, lastInboundAt: now },
     select: { id: true, phone: true, name: true, userId: true, optedOutAt: true, automation: true, stage: true, notes: true },
   });
   await prisma.whatsappMessage.update({ where: { id: messageRowId }, data: { chatRowId: chat.id } });
 
+  // Los mensajes siempre se guardan; la regla solo decide si Vega contesta. Si no pasa, no se envía nada.
+  const gate = replyGate({
+    automation: connection.automation,
+    status: connection.status,
+    replyMode: connection.replyMode,
+    contacts: connection.replyContacts.map((row) => row.phone),
+    from: inbound.from,
+    handoffHours: connection.handoffHours,
+    lastOwnerMessageAt: existing?.lastOwnerMessageAt,
+    now,
+  });
+
   if (isWhatsappOptOut(inbound.text)) {
+    // Una baja siempre se respeta y se registra, aunque Vega no le conteste a este contacto.
     await prisma.whatsappChat.update({
       where: { id: chat.id },
       data: { optedOutAt: now, consentAt: null, consentSource: null, automation: "paused_by_contact" },
     });
-    await sendMetaWhatsapp(connection.userId, inbound.from, { text: "Listo, ya no recibirás mensajes automáticos." });
+    if (!gate.reply) return `silent:${gate.reason}`;
+    await sendMetaWhatsapp(connection.userId, chat.phone, { text: "Listo, ya no recibirás mensajes automáticos." });
     return "opt-out";
   }
+  if (!gate.reply) return `silent:${gate.reason}`;
   if (existing?.optedOutAt) return "opted-out";
   if (chat.automation === "escalated" || chat.automation === "paused_by_human") {
     await notifyOwner(connection, `${chat.name ?? chat.phone} escribió: ${(inbound.text || "(archivo)").slice(0, 600)}`);
@@ -280,6 +297,6 @@ export async function processWhatsappMessage(connectionId: string, inbound: What
   const connection = await prisma.whatsappConnection.findUnique({ where: { id: connectionId }, select: connectionSelect });
   if (!connection || connection.status === "disconnected") return "no-connection";
   const owner = connection.ownerPhone ?? normalizePhone(connection.user.vegaWhatsapp);
-  if (owner && inbound.from === owner) return handleOwner(connection, inbound);
+  if (owner && samePhone(inbound.from, owner)) return handleOwner(connection, inbound);
   return handleProspect(connection, inbound, messageRowId);
 }
