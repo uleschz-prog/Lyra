@@ -2,6 +2,7 @@ import {
   Crown,
   FolderKanban,
   Home,
+  MessageCircle,
   Network,
   Store,
   Wallet,
@@ -48,6 +49,12 @@ export const officeModes = [
         label: "Vega",
         description: "Tu super agente",
         icon: Crown,
+      },
+      {
+        href: "/dashboard/whatsapp",
+        label: "WhatsApp",
+        description: "Tu número y a quién responde Vega",
+        icon: MessageCircle,
       },
       {
         href: "/dashboard/proyectos",
