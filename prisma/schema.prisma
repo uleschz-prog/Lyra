@@ -318,6 +318,11 @@ model WhatsappConnection {
   webhookSubscribedAt  DateTime?
   /// true si Meta aceptó mandar los mensajes de esta WABA al webhook de LYRA (override_callback_uri).
   webhookOverride      Boolean   @default(false)
+  /// A quién responde Vega solo. Las conexiones que ya existían quedan en ALL (comportamiento anterior);
+  /// las nuevas nacen en ALLOWLIST (Vega no contesta a nadie hasta que el socio elija contactos).
+  replyMode            WhatsappReplyMode @default(ALL)
+  /// Horas que Vega se queda callada en un chat después de que el socio escribió desde la app WhatsApp Business (0 = no aplicar).
+  handoffHours         Int       @default(12)
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
 
@@ -325,6 +330,29 @@ model WhatsappConnection {
   chats             WhatsappChat[]
   messages          WhatsappMessage[]
   scheduledMessages WhatsappScheduledMessage[]
+  replyContacts     WhatsappReplyContact[]
+}
+
+/// ALL: Vega responde a cualquiera (menos bajas y chats pausados). ALLOWLIST: solo a los contactos de la lista.
+/// BLOCKLIST: a todos menos los de la lista.
+enum WhatsappReplyMode {
+  ALL
+  ALLOWLIST
+  BLOCKLIST
+}
+
+/// Contactos de la regla de respuesta de una conexión. `phone` es el número canónico (solo dígitos, con código de país;
+/// México siempre 52 + 10 dígitos, sin el «1» de los celulares).
+model WhatsappReplyContact {
+  id           String   @id @default(cuid())
+  connectionId String
+  phone        String
+  label        String?
+  createdAt    DateTime @default(now())
+
+  connection WhatsappConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@unique([connectionId, phone])
 }
 
 /// Estado de un contacto que escribe al WhatsApp Business del socio.
@@ -344,6 +372,8 @@ model WhatsappChat {
   optedOutAt          DateTime?
   consentAt           DateTime?
   consentSource       String?
+  /// Último mensaje que el socio escribió a mano desde la app WhatsApp Business (eco de coexistencia). Vega se calla un rato.
+  lastOwnerMessageAt  DateTime?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 

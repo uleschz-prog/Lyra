@@ -5,7 +5,9 @@ import { useState, useTransition } from "react";
 import { toast } from "sonner";
 
 import { connectWhatsappManually, disconnectWhatsappConnection, testWhatsappConnection } from "@/app/dashboard/whatsapp/actions";
+import { ReplyRules } from "@/components/whatsapp/reply-rules";
 import type { ConnectionStatusView } from "@/lib/whatsapp/manual-connection";
+import type { ReplySettingsView } from "@/lib/whatsapp/reply-settings";
 
 const card =
   "rounded-2xl border border-[#E7E2DA] bg-white p-6 dark:border-white/12 dark:bg-[#14121C]";
@@ -20,10 +22,12 @@ function when(value: string | null) {
 
 export function WhatsappConnect({
   initialStatus,
+  initialReplySettings,
   webhookUrl,
   encryptionReady,
 }: {
   initialStatus: ConnectionStatusView;
+  initialReplySettings: ReplySettingsView | null;
   webhookUrl: string | null;
   encryptionReady: boolean;
 }) {
@@ -219,6 +223,8 @@ export function WhatsappConnect({
           </button>
         </section>
       )}
+
+      {status.connected ? <ReplyRules initial={initialReplySettings} /> : null}
 
       {status.connected && webhookPending ? (
         <section className={card}>

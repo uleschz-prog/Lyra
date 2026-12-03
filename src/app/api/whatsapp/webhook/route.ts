@@ -3,7 +3,8 @@ import { after, NextResponse } from "next/server";
 
 import { getPrisma } from "@/lib/prisma";
 import { connectionAppSecret } from "@/lib/whatsapp/manual-connection";
-import { parseMetaWebhook } from "@/lib/whatsapp/parse";
+import { recordOwnerEcho } from "@/lib/whatsapp/echo";
+import { parseMetaEchoes, parseMetaWebhook } from "@/lib/whatsapp/parse";
 import { processWhatsappMessage, resolveConnection } from "@/lib/whatsapp/process";
 import {
   authorizeWebhook,
@@ -63,7 +64,8 @@ export async function POST(request: Request) {
   if (!auth.ok) return NextResponse.json({ ok: false }, { status: 401 });
 
   const { messages, statuses } = parseMetaWebhook(payload);
-  if (!messages.length && !statuses.length) return NextResponse.json({ ok: true });
+  const echoes = parseMetaEchoes(payload);
+  if (!messages.length && !statuses.length && !echoes.length) return NextResponse.json({ ok: true });
 
   const connections = new Map<string, Awaited<ReturnType<typeof resolveConnection>>>();
   const connectionFor = async (phoneNumberId: string) => {
@@ -87,6 +89,18 @@ export async function POST(request: Request) {
   }
 
   const touched = new Set<string>();
+
+  // Coexistencia: lo que el socio escribe a mano en la app WhatsApp Business. Se guarda y Vega se calla en ese chat un rato.
+  for (const echo of echoes) {
+    const connection = await connectionFor(echo.phoneNumberId);
+    if (!connection) continue;
+    const outcome = await recordOwnerEcho(connection, echo).catch(() => "ignored" as const);
+    if (outcome === "recorded" && !touched.has(connection.id)) {
+      touched.add(connection.id);
+      await prisma.whatsappConnection.update({ where: { id: connection.id }, data: { lastWebhookAt: new Date() } }).catch(() => null);
+    }
+  }
+
   for (const inbound of messages) {
     const connection = await connectionFor(inbound.phoneNumberId);
     if (!connection) continue;

@@ -1,5 +1,7 @@
 import { getPrisma } from "@/lib/prisma";
-import { appSecretProof, decryptWhatsappToken, encryptWhatsappToken, normalizePhone } from "@/lib/whatsapp/crypto";
+import { appSecretProof, decryptWhatsappToken, encryptWhatsappToken } from "@/lib/whatsapp/crypto";
+import { canonicalPhone, phoneVariants } from "@/lib/whatsapp/phone";
+import { NEW_CONNECTION_REPLY_MODE } from "@/lib/whatsapp/reply-rules";
 import { customerWindowError } from "@/lib/whatsapp/window";
 
 const apiBase = "https://graph.facebook.com";
@@ -172,6 +174,7 @@ export async function connectMetaWhatsapp(input: {
         connectionMethod: "embedded_signup",
         webhookSubscribedAt: new Date(),
         lastVerifiedAt: new Date(),
+        replyMode: NEW_CONNECTION_REPLY_MODE,
       },
       update: {
         phoneNumberId: input.phoneNumberId,
@@ -268,11 +271,13 @@ export type BusinessMessage =
 export async function sendMetaWhatsapp(userId: string, phone: string, message: BusinessMessage) {
   const connection = await activeMetaConnection(userId);
   if (!connection) return { ok: false as const, error: "WhatsApp Business no está conectado." };
-  const to = normalizePhone(phone);
+  // México: siempre 52 + 10 dígitos (Meta recomienda no mandar el «1»); el chat se busca por todas las variantes.
+  const to = canonicalPhone(phone);
   if (to.length < 11 || to.length > 15) return { ok: false as const, error: "Número de destino inválido." };
   if ("text" in message) {
-    const chat = await getPrisma().whatsappChat.findUnique({
-      where: { connectionId_phone: { connectionId: connection.id, phone: to } },
+    const chat = await getPrisma().whatsappChat.findFirst({
+      where: { connectionId: connection.id, phone: { in: phoneVariants(phone) } },
+      orderBy: { lastInboundAt: { sort: "desc", nulls: "last" } },
       select: { lastInboundAt: true },
     });
     const closed = customerWindowError(message, chat?.lastInboundAt ?? null);

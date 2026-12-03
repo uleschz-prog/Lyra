@@ -6,23 +6,25 @@ const mocks = vi.hoisted(() => ({
   messageFindFirst: vi.fn(),
   messageUpdate: vi.fn(),
   connectionUpdate: vi.fn(),
-  chatFindUnique: vi.fn(),
+  chatFindFirst: vi.fn(),
   connectionFindFirst: vi.fn(),
   resolveConnection: vi.fn(),
   processWhatsappMessage: vi.fn(),
+  recordOwnerEcho: vi.fn(),
 }));
 
 vi.mock("@/lib/prisma", () => ({
   getPrisma: () => ({
     whatsappConnection: { findMany: mocks.findMany, update: mocks.connectionUpdate, findFirst: mocks.connectionFindFirst },
     whatsappMessage: { create: mocks.messageCreate, findFirst: mocks.messageFindFirst, update: mocks.messageUpdate },
-    whatsappChat: { findUnique: mocks.chatFindUnique },
+    whatsappChat: { findFirst: mocks.chatFindFirst },
   }),
 }));
 vi.mock("@/lib/whatsapp/process", () => ({
   resolveConnection: mocks.resolveConnection,
   processWhatsappMessage: mocks.processWhatsappMessage,
 }));
+vi.mock("@/lib/whatsapp/echo", () => ({ recordOwnerEcho: mocks.recordOwnerEcho }));
 vi.mock("next/server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/server")>()),
   after: (task: () => Promise<unknown>) => void task(),
@@ -78,6 +80,7 @@ beforeEach(() => {
   mocks.messageFindFirst.mockResolvedValue(null);
   mocks.connectionUpdate.mockResolvedValue({});
   mocks.processWhatsappMessage.mockResolvedValue(undefined);
+  mocks.recordOwnerEcho.mockResolvedValue("recorded");
   mocks.resolveConnection.mockImplementation(async (pn: string) => (pn === PN_A ? connection("A", PN_A) : pn === PN_B ? connection("B", PN_B) : null));
 });
 
@@ -152,6 +155,47 @@ describe("POST /api/whatsapp/webhook", () => {
   });
 });
 
+function echoPayload(phoneNumberId: string) {
+  return {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        id: "WABA",
+        changes: [
+          {
+            field: "smb_message_echoes",
+            value: {
+              metadata: { phone_number_id: phoneNumberId },
+              message_echoes: [{ from: "5217711364208", to: "5215500000001", id: "wamid.ECHO1", type: "text", text: { body: "Ya voy" } }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+describe("POST /api/whatsapp/webhook: ecos de coexistencia", () => {
+  it("firma válida: registra la respuesta manual en la conexión dueña del número y no invoca a Vega", async () => {
+    expect((await POST(post(echoPayload(PN_A), "lyra-secret"))).status).toBe(200);
+    expect(mocks.recordOwnerEcho).toHaveBeenCalledWith(expect.objectContaining({ id: "A" }), expect.objectContaining({ waMessageId: "wamid.ECHO1", to: "5215500000001" }));
+    expect(mocks.processWhatsappMessage).not.toHaveBeenCalled();
+    expect(mocks.messageCreate).not.toHaveBeenCalled();
+  });
+
+  it("firma de un socio sobre el número de otro: el eco no se registra (anti-suplantación)", async () => {
+    mocks.findMany.mockResolvedValue([{ phoneNumberId: PN_A, appSecretEncrypted: encryptWhatsappToken("secreto-a") }]);
+    // La firma es válida para el socio A, pero el payload habla del número de B: se ignora sin registrar nada.
+    expect((await POST(post(echoPayload(PN_B), "secreto-a"))).status).toBe(200);
+    expect(mocks.recordOwnerEcho).not.toHaveBeenCalled();
+  });
+
+  it("sin firma válida: 401 y no se registra nada", async () => {
+    expect((await POST(post(echoPayload(PN_A), "otro"))).status).toBe(401);
+    expect(mocks.recordOwnerEcho).not.toHaveBeenCalled();
+  });
+});
+
 describe("sendMetaWhatsapp: ventana de 24 horas", () => {
   beforeEach(() => {
     mocks.connectionFindFirst.mockResolvedValue({
@@ -169,7 +213,7 @@ describe("sendMetaWhatsapp: ventana de 24 horas", () => {
   it("bloquea texto libre fuera de la ventana sin llamar a Meta", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    mocks.chatFindUnique.mockResolvedValue({ lastInboundAt: new Date(Date.now() - 25 * 3_600_000) });
+    mocks.chatFindFirst.mockResolvedValue({ lastInboundAt: new Date(Date.now() - 25 * 3_600_000) });
     const result = await sendMetaWhatsapp("user-A", "5215522222222", { text: "hola" });
     expect(result).toMatchObject({ ok: false });
     if (!result.ok) expect(result.error).toContain("24 horas");
@@ -179,7 +223,7 @@ describe("sendMetaWhatsapp: ventana de 24 horas", () => {
   it("permite texto dentro de la ventana", async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ messages: [{ id: "wamid.OK" }] }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    mocks.chatFindUnique.mockResolvedValue({ lastInboundAt: new Date(Date.now() - 3_600_000) });
+    mocks.chatFindFirst.mockResolvedValue({ lastInboundAt: new Date(Date.now() - 3_600_000) });
     const result = await sendMetaWhatsapp("user-A", "5215522222222", { text: "hola" });
     expect(result.ok).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);

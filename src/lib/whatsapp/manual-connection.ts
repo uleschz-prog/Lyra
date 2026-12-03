@@ -17,6 +17,7 @@ import {
   mintWebhookVerifyToken,
   whatsappEncryptionReady,
 } from "@/lib/whatsapp/crypto";
+import { NEW_CONNECTION_REPLY_MODE } from "@/lib/whatsapp/reply-rules";
 import { accessToken, graphRequest, validAssetId, type GraphResult } from "@/lib/whatsapp/meta-business";
 
 export type ManualConnectionInput = {
@@ -204,7 +205,7 @@ export async function connectManualWhatsapp(userId: string, raw: ManualConnectio
   };
   try {
     if (current) await prisma.whatsappConnection.update({ where: { id: current.id }, data });
-    else await prisma.whatsappConnection.create({ data: { userId, ...data } });
+    else await prisma.whatsappConnection.create({ data: { userId, ...data, replyMode: NEW_CONNECTION_REPLY_MODE } });
   } catch {
     return { ok: false, error: "No pudimos guardar la conexión. Verifica que el número no esté vinculado a otra cuenta." };
   }
