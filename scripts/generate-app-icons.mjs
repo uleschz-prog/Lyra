@@ -24,8 +24,9 @@ const FACE = FACE_R * 2;
 const FACE_LEFT = FACE_CX - FACE_R;
 const FACE_TOP = FACE_CY - FACE_R;
 
-const BLACK = "#000000";
-const SPLASH_BG = "#0B0A10";
+// Fondo del modo oscuro de LYRA: --background en src/app/globals.css (.dark)
+// y background_color en src/app/manifest.ts.
+const ICON_BG = "#0B0A10";
 const MASKABLE_SAFE = 0.8;
 
 function icoFromPngs(images) {
@@ -70,7 +71,7 @@ async function main() {
     .png()
     .toBuffer();
 
-  async function icon(size, file, { flatten = BLACK } = {}) {
+  async function icon(size, file, { flatten = ICON_BG } = {}) {
     const out = join(publicDir, file);
     let pipeline = sharp(master).resize(size, size);
     if (flatten) pipeline = pipeline.flatten({ background: flatten }).removeAlpha();
@@ -89,10 +90,10 @@ async function main() {
   const inset = (maskableSize - safePx) / 2;
   const faceForMask = await sharp(faceSquare).resize(safePx, safePx).png().toBuffer();
   await sharp({
-    create: { width: maskableSize, height: maskableSize, channels: 3, background: BLACK },
+    create: { width: maskableSize, height: maskableSize, channels: 3, background: ICON_BG },
   })
     .composite([{ input: faceForMask, left: inset, top: inset }])
-    .flatten({ background: BLACK })
+    .flatten({ background: ICON_BG })
     .removeAlpha()
     .png()
     .toFile(join(publicDir, "icon-maskable-512.png"));
@@ -101,7 +102,7 @@ async function main() {
   const icoImages = [];
   for (const size of icoSizes) {
     // Next/Turbopack exige PNG en RGBA dentro del .ico
-    const png = await sharp(master).resize(size, size).flatten({ background: BLACK }).ensureAlpha().png().toBuffer();
+    const png = await sharp(master).resize(size, size).flatten({ background: ICON_BG }).ensureAlpha().png().toBuffer();
     icoImages.push({ width: size, height: size, png });
   }
   writeFileSync(join(root, "src/app/favicon.ico"), icoFromPngs(icoImages));
@@ -128,7 +129,7 @@ async function main() {
     const diameter = Math.round(Math.min(w, h) * 0.38);
     const face = await circleMasked(faceSquare, diameter);
     await sharp({
-      create: { width: w, height: h, channels: 3, background: SPLASH_BG },
+      create: { width: w, height: h, channels: 3, background: ICON_BG },
     })
       .composite([
         {
