@@ -25,6 +25,21 @@ describe("iconos de la app instalada", () => {
     expect(existsSync(join(root, "src/app/favicon.ico"))).toBe(true);
   });
 
+  const ICON_BG = { r: 0x0b, g: 0x0a, b: 0x10 }; // --background modo oscuro / manifest background_color
+
+  function isBackground(data: Buffer, i: number) {
+    return Math.abs(data[i] - ICON_BG.r) <= 2 && Math.abs(data[i + 1] - ICON_BG.g) <= 2 && Math.abs(data[i + 2] - ICON_BG.b) <= 2;
+  }
+
+  it("el fondo de los iconos es el oscuro de LYRA (#0B0A10), no negro puro", async () => {
+    for (const file of files) {
+      const { data, info } = await sharp(join(root, file.path)).raw().toBuffer({ resolveWithObject: true });
+      const i = 0; // esquina
+      expect([data[i], data[i + 1], data[i + 2]], file.path).toEqual([ICON_BG.r, ICON_BG.g, ICON_BG.b]);
+      void info;
+    }
+  });
+
   it("el icono maskable cabe entero en la zona segura circular (80 %)", async () => {
     const { data, info } = await sharp(join(root, "public/icon-maskable-512.png")).raw().toBuffer({ resolveWithObject: true });
     const cx = info.width / 2;
@@ -34,7 +49,7 @@ describe("iconos de la app instalada", () => {
     for (let y = 0; y < info.height; y++) {
       for (let x = 0; x < info.width; x++) {
         const i = (y * info.width + x) * info.channels;
-        if (data[i] > 8 || data[i + 1] > 8 || data[i + 2] > 8) {
+        if (!isBackground(data, i)) {
           if (Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > safeR) outside++;
         }
       }
