@@ -155,7 +155,7 @@ export function InstallPrompt() {
     "inline-flex h-12 items-center justify-center rounded-full px-5 text-[15px] font-medium text-[#C9C4D6] transition hover:bg-white/[0.06] hover:text-[#FFFFFF] focus-visible:ring-2 focus-visible:ring-[#A78BFA] focus-visible:outline-none";
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-[95] flex justify-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-[95] flex print:hidden justify-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
       <section
         role="dialog"
         aria-modal="false"
