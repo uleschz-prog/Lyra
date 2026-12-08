@@ -47,7 +47,7 @@ export function Splash() {
   return (
     <div
       aria-hidden
-      className="pointer-events-none fixed inset-0 z-[100] flex flex-col items-center justify-center gap-6 bg-gradient-to-b from-[#7C3AED] to-[#2E1065] transition-opacity duration-300"
+      className="pointer-events-none fixed inset-0 z-[100] print:hidden flex flex-col items-center justify-center gap-6 bg-gradient-to-b from-[#7C3AED] to-[#2E1065] transition-opacity duration-300"
       style={{ opacity: phase === "fading" ? 0 : 1 }}
     >
       <div className="splash-entrance">
