@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MAX_WHATSAPP_INSTRUCTIONS_CHARS } from "@/lib/whatsapp/instructions";
+
 const mocks = vi.hoisted(() => ({
   connectionFindFirst: vi.fn(),
   connectionFindUnique: vi.fn(),
   connectionCreate: vi.fn(),
   connectionUpdate: vi.fn(),
+  connectionUpdateMany: vi.fn(),
   contactFindMany: vi.fn(),
   contactCreate: vi.fn(),
   contactUpdate: vi.fn(),
@@ -20,6 +23,7 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: mocks.connectionFindUnique,
       create: mocks.connectionCreate,
       update: mocks.connectionUpdate,
+      updateMany: mocks.connectionUpdateMany,
     },
     whatsappReplyContact: {
       findMany: mocks.contactFindMany,
@@ -32,10 +36,10 @@ vi.mock("@/lib/prisma", () => ({
   }),
 }));
 
-const { addReplyContact, removeReplyContact, setHandoffHours, setReplyMode, setVegaPaused } = await import("@/lib/whatsapp/reply-settings");
+const { addReplyContact, appendReplyInstructions, removeReplyContact, setHandoffHours, setReplyInstructions, setReplyMode, setVegaPaused } = await import("@/lib/whatsapp/reply-settings");
 const { connectManualWhatsapp } = await import("@/lib/whatsapp/manual-connection");
 
-const connection = { id: "conn1", ownerPhone: null, user: { vegaWhatsapp: "5217711364209" } };
+const connection = { id: "conn1", instructions: "", ownerPhone: null, user: { vegaWhatsapp: "5217711364209" } };
 
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
@@ -44,6 +48,19 @@ beforeEach(() => {
   mocks.contactCreate.mockResolvedValue({});
   mocks.contactDeleteMany.mockResolvedValue({ count: 1 });
   mocks.connectionUpdate.mockResolvedValue({});
+  mocks.connectionUpdateMany.mockResolvedValue({ count: 1 });
+});
+
+it("agrega instrucciones y archivos desde el chat sin borrar la configuración existente", async () => {
+  const saved = await appendReplyInstructions("user1", {
+    instructions: "Responde con mensajes breves.",
+    documents: [{ id: "doc_123456", name: "precios.txt", content: "Consulta: $250." }],
+  });
+  expect(saved).toEqual({ ok: true, instructionsAdded: true, documentsUpdated: 1 });
+  const update = mocks.connectionUpdateMany.mock.calls[0][0];
+  expect(update.where).toEqual({ id: "conn1", instructions: "" });
+  expect(update.data.instructions).toContain("Responde con mensajes breves.");
+  expect(update.data.instructions).toContain("Consulta: $250.");
 });
 
 afterEach(() => {
@@ -84,11 +101,30 @@ describe("contactos de la regla", () => {
     expect((await removeReplyContact("user2", "c9")).ok).toBe(false);
   });
 
+  it("guarda las instrucciones dentro de la conexión activa del socio", async () => {
+    const result = await setReplyInstructions("user1", {
+      instructions: "Contesta con tono cercano.",
+      documents: [{ id: "doc_123456", name: "precios.txt", content: "Consulta: $250." }],
+    });
+    expect(result).toEqual({ ok: true });
+    expect(mocks.connectionUpdate).toHaveBeenCalledWith({
+      where: { id: "conn1" },
+      data: { instructions: expect.stringContaining('"version":1') },
+    });
+  });
+
+  it("rechaza contenido fuera de los límites sin escribirlo", async () => {
+    const result = await setReplyInstructions("user1", { instructions: "x".repeat(MAX_WHATSAPP_INSTRUCTIONS_CHARS + 1), documents: [] });
+    expect(result.ok).toBe(false);
+    expect(mocks.connectionUpdate).not.toHaveBeenCalled();
+  });
+
   it("sin conexión activa no se puede cambiar nada", async () => {
     mocks.connectionFindFirst.mockResolvedValue(null);
     expect((await addReplyContact("user1", { phone: "+52 771 136 4208" })).ok).toBe(false);
     expect((await setReplyMode("user1", "ALL")).ok).toBe(false);
     expect((await setVegaPaused("user1", true)).ok).toBe(false);
+    expect((await setReplyInstructions("user1", { instructions: "x", documents: [] })).ok).toBe(false);
   });
 });
 

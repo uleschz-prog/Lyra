@@ -68,11 +68,13 @@ describe("proyectos de Vega", () => {
     const html = projectHtml(built.project);
     expect(html).toContain("Recepción &lt;Luna&gt;");
     expect(html).not.toContain("Recepción <Luna>");
-    expect(html).toContain("Una conversación de muestra");
-    expect(html).toContain("Para conversaciones con IA en vivo hace falta conectar un modelo");
+    expect(html).toContain("Conversa con el agente");
+    expect(html).toContain("Publica el agente en LYRA para activar conversaciones con IA");
+    expect(html).toContain("window.__LYRA_AGENT__");
     const spec = built.project.files.find((file) => file.path === "agente.json")?.content ?? "";
     expect(spec).toContain("Pide nombre, servicio y horario.");
     expect(spec).toContain("Identidad: Eres Luna");
+    expect(spec).toContain("al publicarse en LYRA, esta configuración se conecta al modelo del servidor");
     expect(built.project.suggestions).toHaveLength(3);
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     expect(() => new Function(scripts[0][1])).not.toThrow();

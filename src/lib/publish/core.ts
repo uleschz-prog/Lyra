@@ -1,7 +1,9 @@
 // Entrega 2: publicar, despublicar y leer sitios públicos. La base se inyecta para probarlo.
 import type { PrismaClient } from "@/generated/prisma/client";
-import { hasReadySite } from "@/lib/projects/handoff";
+import { readStoredFiles } from "@/lib/builder/storage";
+import { canPublishProject } from "@/lib/projects/handoff";
 import { isProjectKind } from "@/lib/projects/store";
+import { publishedAgentSpec } from "@/lib/publish/agent-chat";
 import { checkSlug } from "@/lib/publish/slug";
 
 export type PublishDb = Pick<PrismaClient, "project" | "projectVersion" | "projectPublish">;
@@ -34,7 +36,7 @@ export async function getPublishState(db: PublishDb, userId: string, projectId: 
   return { slug: row.slug, status: statusOf(row.status), versionNumber: version?.number ?? null, indexable: row.indexable, publishedAt: row.publishedAt?.toISOString() ?? null };
 }
 
-/** Publica (o actualiza) un sitio: dirección, versión fija y si se puede indexar. Solo el dueño. */
+/** Publica (o actualiza) un proyecto compatible: dirección, versión fija e indexación. Solo el dueño. */
 export async function publishProject(
   db: PublishDb,
   input: { userId: string; projectId: string; slug: unknown; versionNumber: unknown; indexable: unknown },
@@ -42,12 +44,19 @@ export async function publishProject(
 ): Promise<Result<{ publish: PublishView }>> {
   const project = await ownedProject(db, input.userId, input.projectId);
   if (!project) return { ok: false, error: "No encontramos ese proyecto." };
-  if (!isProjectKind(project.kind) || !hasReadySite(project.kind)) return { ok: false, error: "Solo se pueden publicar sitios, apps y juegos." };
+  if (!isProjectKind(project.kind) || !canPublishProject(project.kind)) return { ok: false, error: "Este tipo de proyecto no se puede publicar." };
   const slug = checkSlug(input.slug);
   if (!slug.ok) return { ok: false, error: slug.error };
   const number = typeof input.versionNumber === "number" && Number.isInteger(input.versionNumber) ? input.versionNumber : project.versionCount;
-  const version = await db.projectVersion.findUnique({ where: { projectId_number: { projectId: project.id, number } }, select: { id: true, number: true } });
+  const version = await db.projectVersion.findUnique({
+    where: { projectId_number: { projectId: project.id, number } },
+    select: { id: true, number: true, files: true, filesUrl: true },
+  });
   if (!version) return { ok: false, error: "Esa versión no existe." };
+  if (project.kind === "agente") {
+    const files = version.filesUrl ? await readStoredFiles(version.filesUrl) : version.files;
+    if (!publishedAgentSpec(files)) return { ok: false, error: "Esta versión no contiene una configuración válida para publicar el agente." };
+  }
   const taken = await db.projectPublish.findUnique({ where: { slug: slug.slug }, select: { projectId: true } });
   if (taken && taken.projectId !== project.id) return { ok: false, error: "Esa dirección ya la usa otro sitio. Prueba con otra." };
   const indexable = input.indexable === true;
@@ -78,7 +87,8 @@ export async function unpublishProject(db: PublishDb, input: { userId: string; p
 
 export type PublishedTarget = {
   projectId: string;
-  kind: "sitio" | "app" | "juego";
+  kind: "sitio" | "app" | "agente" | "juego";
+  ownerId: string;
   slug: string;
   title: string;
   summary: string;
@@ -92,8 +102,8 @@ export async function findPublished(db: PublishDb, rawSlug: string): Promise<Pub
   if (!slug.ok) return null;
   const row = await db.projectPublish.findUnique({ where: { slug: slug.slug }, select: { projectId: true, slug: true, status: true, versionId: true, indexable: true } });
   if (!row || row.status !== "published" || !row.versionId) return null;
-  const project = await db.project.findFirst({ where: { id: row.projectId, deletedAt: null }, select: { id: true, kind: true, title: true, summary: true } });
-  if (!project || !isProjectKind(project.kind) || !hasReadySite(project.kind)) return null;
+  const project = await db.project.findFirst({ where: { id: row.projectId, deletedAt: null }, select: { id: true, userId: true, kind: true, title: true, summary: true } });
+  if (!project || !isProjectKind(project.kind) || !canPublishProject(project.kind)) return null;
   const version = await db.projectVersion.findUnique({
     where: { id: row.versionId },
     select: { id: true, number: true, projectId: true, generator: true, previewUrl: true, previewHtml: true, files: true, filesUrl: true, summary: true },
@@ -101,7 +111,8 @@ export async function findPublished(db: PublishDb, rawSlug: string): Promise<Pub
   if (!version || version.projectId !== project.id) return null;
   return {
     projectId: project.id,
-    kind: project.kind === "app" ? "app" : project.kind === "juego" ? "juego" : "sitio",
+    kind: project.kind,
+    ownerId: project.userId,
     slug: row.slug,
     title: project.title,
     summary: version.summary || project.summary,

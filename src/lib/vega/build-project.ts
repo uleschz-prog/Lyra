@@ -272,7 +272,7 @@ function shell(input: { title: string; color: string; body: string; script?: str
 <main>
 ${input.body}
 </main>
-<footer>Prototipo creado con Vega · LYRA. ${input.storesLocally ? "Versión de prueba: los datos se guardan en este dispositivo y pueden reiniciarse." : input.script ? "La demostración es local y no conecta con un modelo de IA." : "Diseñado para explicar tu propuesta con claridad."}</footer>
+<footer><span id="lyra-footer">Prototipo creado con Vega · LYRA. ${input.storesLocally ? "Versión de prueba: los datos se guardan en este dispositivo y pueden reiniciarse." : input.script ? "La demostración es local y no conecta con un modelo de IA." : "Diseñado para explicar tu propuesta con claridad."}</span></footer>
 ${input.script ? `<script>${input.script}</script>` : ""}
 </body>
 </html>
@@ -495,20 +495,23 @@ formContacto.addEventListener("submit", (event) => {
 pintarMensajes();
 `);
     } else if (section.tipo === "agente") {
-  parts.push(`<section id="${id}">${heading("Tu asistente", section.nombre, section.mision)}<div class="notice"><span class="notice-mark" aria-hidden="true">i</span><span>Prototipo interactivo: responde con los ejemplos incluidos. Para conversaciones con IA en vivo hace falta conectar un modelo y publicarlo con un backend.</span></div><div class="grid cards">${section.reglas
+  parts.push(`<section id="${id}">${heading("Tu asistente", section.nombre, section.mision)}<div class="notice" id="notice-${index}"><span class="notice-mark" aria-hidden="true">i</span><span>Vista previa local: prueba las respuestas de ejemplo. Publica el agente en LYRA para activar conversaciones con IA.</span></div><div class="grid cards">${section.reglas
     .map((rule, ruleIndex) => `<article><span class="card-index" aria-hidden="true">${String(ruleIndex + 1).padStart(2, "0")}</span><p>${esc(rule)}</p></article>`)
     .join("")}</div></section>
-<section id="${actionId}">${heading("Pruébalo", "Una conversación de muestra", "Ensaya algunas preguntas para ver el tono y la información que conoce este prototipo.")}<div class="example-prompts">${section.ejemplos.slice(0, 4).map((example, exampleIndex) => `<button class="example-prompt" type="button" data-example="${index}-${exampleIndex}">${esc(example.persona)}</button>`).join("")}</div><div class="chat" id="chat-${index}" aria-live="polite"></div>
+<section id="${actionId}">${heading("Pruébalo", "Conversa con el agente", "Haz una pregunta sobre su especialidad.")}<div class="example-prompts">${section.ejemplos.slice(0, 4).map((example, exampleIndex) => `<button class="example-prompt" type="button" data-example="${index}-${exampleIndex}">${esc(example.persona)}</button>`).join("")}</div><div class="chat" id="chat-${index}" aria-live="polite"></div>
 <form id="sim-${index}"><label for="mensaje-${index}">Escribe una pregunta<textarea id="mensaje-${index}" name="mensaje" required placeholder="¿En qué te puede ayudar?"></textarea></label><button class="button" type="submit">Enviar mensaje <span aria-hidden="true">→</span></button></form></section>`);
       scripts.push(`
 const ejemplos = ${jsonScript(section.ejemplos)};
 const reglas = ${jsonScript(section.reglas)};
 const chat = document.getElementById(${jsonScript(`chat-${index}`)});
+const publicAgent = window.__LYRA_AGENT__ || null;
+const chatHistory = [];
 function burbuja(texto, clase) {
   const node = document.createElement("p");
   node.className = "bubble " + clase;
   node.textContent = texto;
   chat.append(node);
+  return node;
 }
 function responder(texto) {
   const stop = new Set(["para","como","quiero","puedo","tiene","tienen","esta","este","hacer","cuando","donde","hola","buenas","favor","sobre","cuanto","cuánto","necesito"]);
@@ -527,18 +530,53 @@ function responder(texto) {
 }
 burbuja(${jsonScript(section.mision)}, "agent");
 const formularioAgente = document.getElementById(${jsonScript(`sim-${index}`)});
-function conversar(text) {
+async function conversar(text) {
   burbuja(text, "person");
+  const submit = formularioAgente.querySelector('button[type="submit"]');
+  const buttons = document.querySelectorAll('[data-example^="${index}-"]');
+  if (publicAgent) {
+    if (submit) { submit.disabled = true; submit.textContent = "Vega está pensando…"; }
+    buttons.forEach((button) => { button.disabled = true; });
+    const pending = burbuja("Preparando respuesta…", "agent");
+    try {
+      const response = await fetch(publicAgent.endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          requestId: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2),
+          message: text,
+          history: chatHistory.slice(-8)
+        })
+      });
+      const result = await response.json();
+      if (!response.ok || typeof result.answer !== "string") throw new Error("agent-response");
+      pending.textContent = result.answer;
+      chatHistory.push({ role: "user", content: text }, { role: "assistant", content: result.answer });
+      if (chatHistory.length > 16) chatHistory.splice(0, chatHistory.length - 16);
+    } catch {
+      pending.textContent = "No pude conectar con el agente. Intenta de nuevo en un momento.";
+    } finally {
+      if (submit) { submit.disabled = false; submit.innerHTML = 'Enviar mensaje <span aria-hidden="true">→</span>'; }
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+    return;
+  }
   burbuja(responder(text), "agent");
 }
 formularioAgente.addEventListener("submit", (event) => {
   event.preventDefault();
   const data = new FormData(event.currentTarget);
   const text = String(data.get("mensaje") || "");
-  conversar(text);
+  void conversar(text);
   event.currentTarget.reset();
 });
-document.querySelectorAll('[data-example^="${index}-"]').forEach((button) => button.addEventListener("click", () => conversar(ejemplos[Number(button.dataset.example.split("-")[1])].persona)));
+document.querySelectorAll('[data-example^="${index}-"]').forEach((button) => button.addEventListener("click", () => void conversar(ejemplos[Number(button.dataset.example.split("-")[1])].persona)));
+if (publicAgent) {
+  const notice = document.getElementById(${jsonScript(`notice-${index}`)});
+  const footer = document.getElementById("lyra-footer");
+  if (notice) notice.textContent = "Agente activo con IA de LYRA. Las respuestas se basan en su misión y reglas; no tiene acceso a sistemas externos.";
+  if (footer) footer.textContent = "Agente activo con IA de LYRA · El propietario cubre 1 crédito por respuesta; esta conversación no se almacena.";
+}
 `);
     }
   }
@@ -567,7 +605,7 @@ Cómo usarlo
 Qué incluye esta versión
 - Este ${kindLabel} funciona en un solo dispositivo: los datos viven en el navegador de quien lo usa y no se comparten entre personas.
 - Si lo abres desde la dirección pública de LYRA (/s/…), la página corre aislada por seguridad y los datos duran mientras la pestaña esté abierta.
-- La demostración del agente responde con ejemplos predeterminados; para conversaciones en vivo hay que conectarlo a un modelo.
+- En la vista previa local, el agente responde con ejemplos predeterminados. Publícalo desde LYRA para activar las conversaciones con IA; el ZIP descargado seguirá siendo una vista previa local.
 
 Siguiente paso: pídele a Vega en LYRA la versión con datos compartidos, usuarios y las integraciones que necesites.
 `;
@@ -592,7 +630,7 @@ function agentFile(sections: Section[]) {
           "No inventes precios, disponibilidad, políticas, resultados, diagnósticos ni datos personales. Si falta información, dilo y pregunta. No afirmes que reservaste, enviaste o guardaste algo si una herramienta conectada no lo confirma.",
           "Cuando el caso esté fuera de alcance, haya riesgo o la persona pida hablar con alguien, explica el límite y deriva a una persona con el contexto relevante.",
           `Ejemplos de tono y alcance:\n${agent.ejemplos.map((example) => `Persona: ${example.persona}\nRespuesta: ${example.respuesta}`).join("\n\n")}`,
-          "Implementación: este archivo es una especificación para conectar a un modelo y herramientas. No contiene credenciales ni incluye conexión de IA activa.",
+          "Implementación: la vista previa local usa ejemplos; al publicarse en LYRA, esta configuración se conecta al modelo del servidor. El archivo no contiene credenciales.",
         ].join("\n\n"),
       },
       null,

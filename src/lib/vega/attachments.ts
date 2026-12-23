@@ -27,6 +27,7 @@ export type ReadyAttachment = {
   url?: string;
   mime?: string;
   excerpt: string;
+  knowledgeContent?: string;
   inline?: { mimeType: string; data: string };
 };
 
@@ -88,7 +89,7 @@ function excerptOf(value: string) {
 }
 
 function xmlText(xml: string) {
-  return excerptOf(htmlToText(xml.replace(/<w:tab\/>/g, " ").replace(/<w:br\/>/g, "\n")));
+  return htmlToText(xml.replace(/<w:tab\/>/g, " ").replace(/<w:br\/>/g, "\n"));
 }
 
 function zipEntry(buffer: Buffer, wanted: string) {
@@ -118,12 +119,12 @@ function zipEntry(buffer: Buffer, wanted: string) {
 function officeText(buffer: Buffer, mime: string) {
   if (mime === docxMime) {
     const xml = zipEntry(buffer, "word/document.xml");
-    return xml ? xmlText(xml) : "";
+    return xml ? xmlText(xml).slice(0, attachmentLimits.notesChars + 1) : "";
   }
   if (mime === xlsxMime) {
     const shared = zipEntry(buffer, "xl/sharedStrings.xml");
     const sheet = zipEntry(buffer, "xl/worksheets/sheet1.xml");
-    return excerptOf([shared ? xmlText(shared) : "", sheet ? xmlText(sheet) : ""].filter(Boolean).join("\n"));
+    return [shared ? xmlText(shared) : "", sheet ? xmlText(sheet) : ""].filter(Boolean).join("\n").slice(0, attachmentLimits.notesChars + 1);
   }
   return "";
 }
@@ -145,7 +146,16 @@ function prepareFile(input: FileInput, usedBytes: { n: number }): { ok: true; it
     if (bytes > attachmentLimits.fileBytes) return { ok: false, error: `«${name}» pesa demasiado. Cada archivo puede medir hasta 1.2 MB.` };
     usedBytes.n += bytes;
     const body = mime === "text/html" ? htmlToText(input.text) : input.text;
-    return { ok: true, item: { kind: "file", name, mime, excerpt: excerptOf(body) } };
+    return {
+      ok: true,
+      item: {
+        kind: "file",
+        name,
+        mime,
+        excerpt: excerptOf(body),
+        knowledgeContent: body.replace(/\u0000/g, "").trim().slice(0, attachmentLimits.notesChars + 1),
+      },
+    };
   }
   if (typeof input.data !== "string" || !input.data.trim()) {
     return { ok: false, error: `«${name}» llegó vacío.` };
@@ -160,11 +170,29 @@ function prepareFile(input: FileInput, usedBytes: { n: number }): { ok: true; it
   if (mime === docxMime || mime === xlsxMime) {
     const text = officeText(decoded.buffer, mime);
     if (!text) return { ok: false, error: `No pude leer «${name}».` };
-    return { ok: true, item: { kind: "file", name, mime, excerpt: text } };
+    return {
+      ok: true,
+      item: {
+        kind: "file",
+        name,
+        mime,
+        excerpt: excerptOf(text),
+        knowledgeContent: text.replace(/\u0000/g, "").trim(),
+      },
+    };
   }
   if (textMimes.has(mime)) {
     const body = mime === "text/html" ? htmlToText(decoded.buffer.toString("utf8")) : decoded.buffer.toString("utf8");
-    return { ok: true, item: { kind: "file", name, mime, excerpt: excerptOf(body) } };
+    return {
+      ok: true,
+      item: {
+        kind: "file",
+        name,
+        mime,
+        excerpt: excerptOf(body),
+        knowledgeContent: body.replace(/\u0000/g, "").trim().slice(0, attachmentLimits.notesChars + 1),
+      },
+    };
   }
   return { ok: false, error: `No puedo leer «${name}». Usa imagen, PDF, texto, Word o Excel.` };
 }

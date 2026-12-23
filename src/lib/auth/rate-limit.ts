@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
  * Solo se guardan hashes: nunca la IP ni el correo en claro.
  */
 
-export type AuthAction = "login" | "register" | "oauth";
+export type AuthAction = "login" | "register" | "oauth" | "agent";
 type Scope = "ip" | "id" | "ip+id";
 
 export type AuthLimitRule = { scope: Scope; max: number; windowMs: number };
@@ -28,6 +28,11 @@ export const authLimits: Record<AuthAction, AuthLimitRule[]> = {
   ],
   // Callback y cierre de OAuth: todos los intentos por IP.
   oauth: [{ scope: "ip", max: 20, windowMs: 15 * MINUTE }],
+  // Public agent chats: limit each visitor per agent and protect the platform-wide IP budget.
+  agent: [
+    { scope: "ip+id", max: 10, windowMs: 15 * MINUTE },
+    { scope: "ip", max: 40, windowMs: HOUR },
+  ],
 };
 
 /** Retención de los registros; el más largo de los periodos es de 24 h. */

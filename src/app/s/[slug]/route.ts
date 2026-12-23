@@ -11,6 +11,7 @@ import {
   publishedPageHtml,
 } from "@/lib/publish/page";
 import { appOrigin, publishedSourceHtml } from "@/lib/publish/server";
+import { agentChatConfigScript } from "@/lib/publish/agent-chat";
 
 /**
  * Sitio publicado por un socio. Va con CSP «sandbox» (origen opaco): el código generado no puede
@@ -53,11 +54,13 @@ export async function GET(
   // Juegos con ranking en línea: el juego recibe la dirección del ranking y puede conectarse solo ahí.
   const gameSpace = target.kind === "juego" ? await gameSpaceForTarget(target).catch(() => null) : null;
   const liveApi = space || gameSpace ? `${origin}${liveApiPath(target.slug)}` : null;
+  const agentApi = target.kind === "agente" ? `${origin}/api/s/${target.slug}/chat` : null;
   const headScript = gameSpace && liveApi
     ? gameConfigScript({ api: liveApi, slug: target.slug })
     : liveApi && space
       ? liveConfigScript({ api: liveApi, slug: target.slug, status: space.status === "active" ? "active" : "paused" })
       : "";
+  const publishedAgent = agentApi ? agentChatConfigScript(agentApi) : "";
   const page = publishedPageHtml(
     html,
     {
@@ -69,14 +72,14 @@ export async function GET(
       color: target.kind === "juego" ? "#7C3AED" : undefined,
     },
     endpoint ? leadRuntimeScript(endpoint) : "",
-    headScript,
+    [headScript, publishedAgent].filter(Boolean).join("\n"),
     { badge: target.kind === "juego" ? "game" : "default" },
   );
   return new Response(page, {
     status: 200,
     headers: publishedHeaders({
       indexable: target.indexable,
-      connect: [endpoint, liveApi].filter((item): item is string => Boolean(item)),
+      connect: [endpoint, liveApi, agentApi].filter((item): item is string => Boolean(item)),
     }),
   });
 }

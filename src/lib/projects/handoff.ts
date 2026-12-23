@@ -5,9 +5,14 @@ import type { ProjectFile, ProjectKind } from "@/lib/vega/build-project";
 export const handoffFolder = "sitio-listo";
 export const handoffGuidePath = "COMO-PUBLICAR.md";
 
-/** Sitios, apps y juegos tienen un archivo publicable (un agente es una simulación). */
+/** Sitios, apps y juegos tienen un archivo estático listo para descargar. */
 export function hasReadySite(kind: ProjectKind) {
   return kind === "sitio" || kind === "app" || kind === "juego";
+}
+
+/** Publicable projects can also include an agent that runs through LYRA's chat API. */
+export function canPublishProject(kind: ProjectKind) {
+  return hasReadySite(kind) || kind === "agente";
 }
 
 function baseName(title: string) {

@@ -41,6 +41,7 @@ const internalTools = new Set([
   "delegar_a_agente",
   "recordar",
   "olvidar",
+  "actualizar_agente_whatsapp",
   "actualizar_perfil",
   "programar_rutina",
   "pausar_rutina",

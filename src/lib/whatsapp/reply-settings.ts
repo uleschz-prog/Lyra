@@ -1,5 +1,10 @@
 /** Lectura y cambios de las reglas de respuesta de Vega de un socio (todo se acota a SU conexión). */
 import { getPrisma } from "@/lib/prisma";
+import {
+  parseWhatsappAgentInstructions,
+  serializeWhatsappAgentInstructions,
+  type WhatsappKnowledgeDocument,
+} from "@/lib/whatsapp/instructions";
 import { canonicalPhone, formatPhone, parseContactPhone, phoneVariants } from "@/lib/whatsapp/phone";
 import {
   contactSet,
@@ -18,6 +23,8 @@ export type ReplySettingsView = {
   /** `true` = Vega pausada: recibe y guarda, pero no responde. */
   paused: boolean;
   handoffHours: number;
+  instructions: string;
+  knowledge: WhatsappKnowledgeDocument[];
   contacts: ReplyContactView[];
   recent: RecentChatView[];
   lastOwnerMessageAt: string | null;
@@ -30,6 +37,8 @@ const EMPTY: ReplySettingsView = {
   replyMode: "ALL",
   paused: false,
   handoffHours: 12,
+  instructions: "",
+  knowledge: [],
   contacts: [],
   recent: [],
   lastOwnerMessageAt: null,
@@ -38,7 +47,7 @@ const EMPTY: ReplySettingsView = {
 async function ownConnection(userId: string) {
   return getPrisma().whatsappConnection.findFirst({
     where: { userId, status: "active" },
-    select: { id: true, ownerPhone: true, user: { select: { vegaWhatsapp: true } } },
+    select: { id: true, instructions: true, ownerPhone: true, user: { select: { vegaWhatsapp: true } } },
   });
 }
 
@@ -51,6 +60,7 @@ export async function getReplySettings(userId: string): Promise<ReplySettingsVie
       replyMode: true,
       automation: true,
       handoffHours: true,
+      instructions: true,
       ownerPhone: true,
       user: { select: { vegaWhatsapp: true } },
       replyContacts: { orderBy: { createdAt: "desc" }, select: { id: true, phone: true, label: true } },
@@ -58,6 +68,7 @@ export async function getReplySettings(userId: string): Promise<ReplySettingsVie
   });
   if (!connection) return EMPTY;
   const listed = contactSet(connection.replyContacts.map((row) => row.phone));
+  const instructions = parseWhatsappAgentInstructions(connection.instructions);
   const owner = canonicalPhone(connection.ownerPhone ?? connection.user.vegaWhatsapp);
   const [chats, echo] = await Promise.all([
     prisma.whatsappChat.findMany({
@@ -82,6 +93,8 @@ export async function getReplySettings(userId: string): Promise<ReplySettingsVie
     replyMode: connection.replyMode,
     paused: !connection.automation,
     handoffHours: connection.handoffHours,
+    instructions: instructions.instructions,
+    knowledge: instructions.documents,
     contacts: connection.replyContacts.map((row) => ({ id: row.id, phone: row.phone, display: formatPhone(row.phone), label: row.label })),
     recent,
     lastOwnerMessageAt: echo._max.lastOwnerMessageAt?.toISOString() ?? null,
@@ -110,6 +123,69 @@ export async function setHandoffHours(userId: string, hours: unknown): Promise<R
   if (!connection) return { ok: false, error: "Conecta primero tu WhatsApp." };
   await getPrisma().whatsappConnection.update({ where: { id: connection.id }, data: { handoffHours: hours } });
   return { ok: true };
+}
+
+export async function setReplyInstructions(userId: string, raw: unknown): Promise<Result> {
+  const serialized = serializeWhatsappAgentInstructions(raw);
+  if (!serialized.ok) return { ok: false, error: serialized.error };
+  const connection = await ownConnection(userId);
+  if (!connection) return { ok: false, error: "Conecta primero tu WhatsApp." };
+  await getPrisma().whatsappConnection.update({
+    where: { id: connection.id },
+    data: { instructions: serialized.value.serialized },
+  });
+  return { ok: true };
+}
+
+export async function appendReplyInstructions(
+  userId: string,
+  raw: unknown,
+): Promise<Result<{ instructionsAdded: boolean; documentsUpdated: number }>> {
+  const addition = serializeWhatsappAgentInstructions(raw);
+  if (!addition.ok) return addition;
+  if (!addition.value.configuration.instructions && !addition.value.configuration.documents.length) {
+    return { ok: false, error: "Escribe una instrucción o adjunta un archivo para agregar al agente." };
+  }
+
+  const prisma = getPrisma();
+  const connection = await prisma.whatsappConnection.findFirst({
+    where: { userId, status: "active" },
+    select: { id: true, instructions: true },
+  });
+  if (!connection) return { ok: false, error: "No tienes un WhatsApp conectado para configurar." };
+
+  const current = parseWhatsappAgentInstructions(connection.instructions);
+  const incomingInstructions = addition.value.configuration.instructions;
+  const instructionsAdded = Boolean(incomingInstructions && !current.instructions.includes(incomingInstructions));
+  const instructions = instructionsAdded
+    ? [current.instructions, incomingInstructions].filter(Boolean).join("\n\n")
+    : current.instructions;
+  const documents = [...current.documents];
+  let documentsUpdated = 0;
+  for (const incoming of addition.value.configuration.documents) {
+    const existingIndex = documents.findIndex((document) => document.name.toLowerCase() === incoming.name.toLowerCase());
+    if (existingIndex === -1) {
+      documents.push(incoming);
+      documentsUpdated += 1;
+    } else if (documents[existingIndex].content !== incoming.content) {
+      documents[existingIndex] = { ...incoming, id: documents[existingIndex].id };
+      documentsUpdated += 1;
+    }
+  }
+
+  const saved = serializeWhatsappAgentInstructions({ instructions, documents });
+  if (!saved.ok) return saved;
+  if (saved.value.serialized === connection.instructions) {
+    return { ok: true, instructionsAdded, documentsUpdated };
+  }
+  const updated = await prisma.whatsappConnection.updateMany({
+    where: { id: connection.id, instructions: connection.instructions },
+    data: { instructions: saved.value.serialized },
+  });
+  if (updated.count !== 1) {
+    return { ok: false, error: "Las instrucciones cambiaron mientras las guardaba. Vuelve a intentarlo para conservar lo más reciente." };
+  }
+  return { ok: true, instructionsAdded, documentsUpdated };
 }
 
 export async function addReplyContact(userId: string, input: { phone: unknown; label?: unknown }): Promise<Result<{ phone: string }>> {

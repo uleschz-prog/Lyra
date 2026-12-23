@@ -77,6 +77,7 @@ export function statusLabel(name: string) {
   const app = appStatusLabel(name);
   if (app) return app;
   if (name === "preparar_whatsapp") return "Preparando el mensaje de WhatsApp…";
+  if (name === "actualizar_agente_whatsapp") return "Actualizando las instrucciones del agente de WhatsApp…";
   if (name === "generar_imagen") return "Preparando la imagen…";
   if (name === "programar_rutina") return "Programando la rutina…";
   if (name === "ver_rutinas") return "Revisando tus rutinas…";
@@ -151,6 +152,8 @@ export type VegaTurn = {
   startedJobs?: string[];
   /** Imágenes adjuntas en este mensaje (referencias para generar_imagen). */
   imageInputs?: TurnImageInput[];
+  /** Archivos del turno, disponibles para herramientas que los guardan directamente. */
+  attachments?: ReadyAttachment[];
 };
 
 type Prepared =
@@ -260,6 +263,7 @@ export async function prepareVegaTurn(
   const connections = composioConfigured() ? await userConnections(user.id).catch(() => noConnections) : noConnections;
   const webSearch = Boolean(process.env.EXA_API_KEY);
   const excluded = new Set(input.excludeTools ?? []);
+  if ((input.source ?? "chat") !== "chat" || !agent.isDefault) excluded.add("actualizar_agente_whatsapp");
   // La imagen la genera la tarjeta del chat: WhatsApp, rutinas y trabajos no la ofrecen.
   if ((input.source ?? "chat") !== "chat") excluded.add(imageToolName);
   const teammates = excluded.has(delegateTool) ? [] : await listTeammates(user.id, agent.id);
@@ -331,6 +335,7 @@ export async function prepareVegaTurn(
       costRemainingUsd: cost?.remainingUsd ?? null,
       capUser,
       imageInputs: turnImageInputs(attachments),
+      attachments,
     },
   };
 }
@@ -531,7 +536,12 @@ export async function runVegaTurn(turn: VegaTurn, emit: (event: VegaEvent) => vo
         }
 
         emit({ t: "status", v: statusLabel(call.name) });
-        const outcome = await runVegaTool(userId, call.name, call.args ?? {}, { scope: turn.scope ?? null }).catch((error: unknown) => {
+        const outcome = await runVegaTool(userId, call.name, call.args ?? {}, {
+          scope: turn.scope ?? null,
+          source: turn.source,
+          userMessage: turn.userMessage,
+          attachments: turn.attachments,
+        }).catch((error: unknown) => {
           console.error("[Vega tool] execution failed", {
             tool: call.name,
             errorType: error instanceof Error ? error.name : typeof error,

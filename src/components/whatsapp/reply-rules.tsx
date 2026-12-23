@@ -1,17 +1,24 @@
 "use client";
 
-import { Bot, PauseCircle, PlayCircle, Plus, Trash2, UserCheck } from "lucide-react";
+import { Bot, FileText, FileUp, PauseCircle, PlayCircle, Plus, Trash2, UserCheck } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
 
 import {
   addReplyRuleContact,
+  extractWhatsappKnowledgeFile,
   loadReplySettings,
   removeReplyRuleContact,
   saveHandoffHours,
+  saveWhatsappInstructions,
   saveReplyMode,
   saveVegaPaused,
 } from "@/app/dashboard/whatsapp/actions";
+import {
+  MAX_WHATSAPP_INSTRUCTIONS_CHARS,
+  MAX_WHATSAPP_KNOWLEDGE_FILES,
+  type WhatsappKnowledgeDocument,
+} from "@/lib/whatsapp/instructions";
 import { HANDOFF_OPTIONS, type ReplyMode } from "@/lib/whatsapp/reply-rules";
 import type { ReplySettingsView } from "@/lib/whatsapp/reply-settings";
 
@@ -48,13 +55,20 @@ export function ReplyRules({ initial }: { initial: ReplySettingsView | null }) {
   const [settings, setSettings] = useState<ReplySettingsView | null>(initial);
   const [phone, setPhone] = useState("");
   const [label, setLabel] = useState("");
+  const [instructions, setInstructions] = useState(initial?.instructions ?? "");
+  const [knowledge, setKnowledge] = useState<WhatsappKnowledgeDocument[]>(initial?.knowledge ?? []);
+  const [extracting, setExtracting] = useState(false);
   const [pending, startTransition] = useTransition();
 
   useEffect(() => {
     if (settings) return;
     let alive = true;
     void loadReplySettings().then((result) => {
-      if (alive && result.ok) setSettings(result.settings);
+      if (alive && result.ok) {
+        setSettings(result.settings);
+        setInstructions(result.settings.instructions);
+        setKnowledge(result.settings.knowledge);
+      }
     });
     return () => {
       alive = false;
@@ -75,6 +89,40 @@ export function ReplyRules({ initial }: { initial: ReplySettingsView | null }) {
     });
   }
 
+  async function importKnowledgeFile(file: File) {
+    if (file.size > 450_000) {
+      toast.error("El archivo supera el límite de 450 KB.");
+      return;
+    }
+    if (knowledge.length >= MAX_WHATSAPP_KNOWLEDGE_FILES) {
+      toast.error(`Puedes agregar hasta ${MAX_WHATSAPP_KNOWLEDGE_FILES} archivos de referencia.`);
+      return;
+    }
+    setExtracting(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = "";
+      for (let offset = 0; offset < bytes.length; offset += 32_768) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
+      }
+      const result = await extractWhatsappKnowledgeFile({
+        name: file.name,
+        mime: file.type,
+        data: btoa(binary),
+      });
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      setKnowledge((current) => [...current, result.document]);
+      toast.success(`Texto de «${result.document.name}» importado. Guarda los cambios para aplicarlo.`);
+    } catch {
+      toast.error("No pudimos leer el archivo. Intenta con otro archivo compatible.");
+    } finally {
+      setExtracting(false);
+    }
+  }
+
   if (!settings) {
     return (
       <section className={card}>
@@ -86,6 +134,9 @@ export function ReplyRules({ initial }: { initial: ReplySettingsView | null }) {
   const listMode = settings.replyMode !== "ALL";
   const emptyAllowlist = settings.replyMode === "ALLOWLIST" && settings.contacts.length === 0;
   const echoAt = when(settings.lastOwnerMessageAt);
+  const instructionsChanged =
+    instructions !== settings.instructions ||
+    JSON.stringify(knowledge) !== JSON.stringify(settings.knowledge);
 
   return (
     <section className={card}>
@@ -146,6 +197,83 @@ export function ReplyRules({ initial }: { initial: ReplySettingsView | null }) {
           </label>
         ))}
       </fieldset>
+
+      <div className="mt-6 border-t border-[#F0ECE6] pt-5 dark:border-white/10">
+        <h3 className={`flex items-center gap-2 text-sm font-semibold ${heading}`}>
+          <Bot className="size-4" /> ¿Cómo debe responder Vega?
+        </h3>
+        <p className={`mt-1 ${muted}`}>
+          Estas instrucciones se aplican a las respuestas automáticas a tus contactos. Dile qué ofreces, precios y horarios, el idioma y tono
+          que prefieres, qué preguntar y cuándo pasarte la conversación. Si un dato no está aquí, Vega no lo inventará.
+        </p>
+        <textarea
+          value={instructions}
+          onChange={(event) => setInstructions(event.target.value)}
+          maxLength={MAX_WHATSAPP_INSTRUCTIONS_CHARS}
+          rows={7}
+          disabled={pending}
+          placeholder={"Ejemplo: Somos una clínica dental en Pachuca. Atendemos de lunes a viernes de 9 a 18 h. Responde con amabilidad y mensajes breves. No confirmes precios ni citas; cuando alguien quiera agendar, pide su nombre y pásame la conversación."}
+          className={`${input} mt-3 min-h-36 resize-y font-sans`}
+          aria-label="Instrucciones de respuesta de Vega para WhatsApp"
+        />
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+          <p className={muted}>{instructions.length.toLocaleString("es-MX")} / {MAX_WHATSAPP_INSTRUCTIONS_CHARS.toLocaleString("es-MX")} caracteres</p>
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#E7E2DA] px-3 py-2 text-sm font-medium text-[#5C5854] hover:border-[#7C3AED] dark:border-white/12 dark:text-[#9B96AC]">
+            <FileUp className="size-4" /> {extracting ? "Leyendo archivo…" : "Importar archivo"}
+            <input
+              type="file"
+              accept=".txt,.md,.csv,.json,.docx,.xlsx"
+              className="sr-only"
+              disabled={pending || extracting || knowledge.length >= MAX_WHATSAPP_KNOWLEDGE_FILES}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void importKnowledgeFile(file);
+              }}
+            />
+          </label>
+        </div>
+        <p className={`mt-1 ${muted}`}>
+          Puedes importar hasta {MAX_WHATSAPP_KNOWLEDGE_FILES} archivos de texto, Word o Excel (450 KB por archivo). El texto extraído queda visible aquí y puedes quitar cada archivo; los PDF todavía no se admiten.
+        </p>
+        {knowledge.length ? (
+          <ul className="mt-3 space-y-2">
+            {knowledge.map((document) => (
+              <li key={document.id} className="rounded-xl border border-[#E7E2DA] px-3 py-2 dark:border-white/12">
+                <div className="flex items-center justify-between gap-3">
+                  <span className={`flex min-w-0 items-center gap-2 text-sm font-medium ${heading}`}>
+                    <FileText className="size-4 shrink-0 text-[#7C3AED]" />
+                    <span className="truncate">{document.name}</span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => setKnowledge((current) => current.filter((item) => item.id !== document.id))}
+                    className="rounded-md p-1 text-[#8A8680] hover:text-[#B42318] disabled:opacity-50"
+                    aria-label={`Quitar archivo ${document.name}`}
+                  >
+                    <Trash2 className="size-4" />
+                  </button>
+                </div>
+                <p className="mt-1 line-clamp-3 text-xs leading-5 text-[#5C5854] dark:text-[#9B96AC]">{document.content}</p>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <button
+          type="button"
+          disabled={pending || extracting || !instructionsChanged}
+          onClick={() =>
+            run(
+              () => saveWhatsappInstructions({ instructions, documents: knowledge }),
+              "Instrucciones de WhatsApp guardadas",
+            )
+          }
+          className="mt-3 rounded-lg bg-[#7C3AED] px-4 py-2 text-sm font-medium text-white hover:bg-[#6D28D9] disabled:opacity-50"
+        >
+          {pending ? "Guardando…" : "Guardar instrucciones"}
+        </button>
+      </div>
 
       <div className={`mt-6 ${listMode ? "" : "opacity-60"}`}>
         <h3 className={`text-sm font-semibold ${heading}`}>

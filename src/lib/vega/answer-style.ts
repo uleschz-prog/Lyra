@@ -29,6 +29,7 @@ export const chatGeneration: GenerationOptions = { maxOutputTokens: 12_288, temp
 /** Cómo se dice cada herramienta interna en palabras del socio. */
 export const toolLabels: Record<string, string> = {
   abrir_proyecto: "abrir tu proyecto",
+  actualizar_agente_whatsapp: "actualizar tu agente de WhatsApp",
   actualizar_perfil: "actualizar tu perfil",
   analizar_competidor: "analizar al competidor",
   borrar_rutina: "borrar la rutina",

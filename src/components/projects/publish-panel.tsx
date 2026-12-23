@@ -7,21 +7,24 @@ import { toast } from "sonner";
 
 import { publishProjectAction, unpublishProjectAction } from "@/app/dashboard/proyectos/publish-actions";
 import type { PublishView } from "@/lib/publish/core";
+import type { ProjectKind } from "@/lib/vega/build-project";
 import { checkSlug, slugLimits, suggestSlug } from "@/lib/publish/slug";
 
 const field =
   "w-full min-w-0 bg-transparent py-2 text-sm text-[#1E1E24] outline-none placeholder:text-[#A8A29E] dark:text-[#F2F0F7]";
 
-/** Publicar un sitio en /s/[slug]: dirección, versión fija (sirve para regresar a una anterior) e indexación. */
+/** Publica sitios, apps, juegos y agentes en /s/[slug] con versión fija e indexación opcional. */
 export function PublishPanel({
   projectId,
   title,
+  kind,
   versions,
   initial,
   origin,
 }: {
   projectId: string;
   title: string;
+  kind: ProjectKind;
   versions: number[];
   initial: PublishView | null;
   origin: string;
@@ -51,7 +54,7 @@ export function PublishPanel({
       }
       if (result.publish) setState(result.publish);
       setSlug(check.slug);
-      toast.success(live ? "Cambios publicados. Pueden tardar hasta un minuto en verse." : "¡Listo! Tu sitio ya está en internet.");
+      toast.success(live ? "Cambios publicados. Pueden tardar hasta un minuto en verse." : kind === "agente" ? "¡Listo! Tu agente ya está disponible en internet." : "¡Listo! Tu sitio ya está en internet.");
       router.refresh();
     });
   }
@@ -65,7 +68,7 @@ export function PublishPanel({
         return;
       }
       setState((current) => (current ? { ...current, status: "unpublished" } : current));
-      toast.success("Sitio despublicado.");
+      toast.success("Proyecto despublicado.");
       router.refresh();
     });
   }
@@ -85,7 +88,7 @@ export function PublishPanel({
       <div className="flex items-center justify-between gap-2">
         <h2 id="publish-title" className="flex items-center gap-1.5 text-sm font-semibold text-[#1E1E24] dark:text-[#F2F0F7]">
           <Globe className="size-4 text-[#7C3AED]" aria-hidden />
-          Publicar en internet
+          {kind === "agente" ? "Publicar agente" : "Publicar en internet"}
         </h2>
         <span
           className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
@@ -187,7 +190,7 @@ export function PublishPanel({
         ) : null}
       </div>
       <p className="mt-3 text-[11px] leading-relaxed text-[#8A8680]">
-        Se publica gratis en la dirección de LYRA con un sello pequeño «Hecho con LYRA». En los sitios, lo que la gente escribe en los formularios llega a Contactos. Los cambios tardan hasta un minuto en verse. Todavía no hay dominio propio.
+        Se publica gratis en la dirección de LYRA con un sello pequeño «Hecho con LYRA». {kind === "agente" ? "Las respuestas usan IA del servidor y descuentan 1 crédito al propietario por mensaje; el tope mensual de Vega sigue aplicando." : "En los sitios, lo que la gente escribe en los formularios llega a Contactos."} Los cambios tardan hasta un minuto en verse. Todavía no hay dominio propio.
       </p>
     </section>
   );

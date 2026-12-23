@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { serializeWhatsappAgentInstructions } from "@/lib/whatsapp/instructions";
+
 const mocks = vi.hoisted(() => ({
   connectionFindUnique: vi.fn(),
   connectionUpdate: vi.fn(),
@@ -47,6 +49,7 @@ type Overrides = Partial<{
   contacts: string[];
   automation: boolean;
   handoffHours: number;
+  instructions: string;
 }>;
 
 function connection(overrides: Overrides = {}) {
@@ -54,7 +57,7 @@ function connection(overrides: Overrides = {}) {
     id: "conn1",
     userId: "user1",
     phoneNumberId: "1385032454686423",
-    instructions: "",
+    instructions: overrides.instructions ?? "",
     ownerPhone: null,
     status: "active",
     automation: overrides.automation ?? true,
@@ -112,6 +115,21 @@ describe("Vega solo responde si el remitente pasa la regla (el mensaje siempre s
     expect(await processWhatsappMessage("conn1", inbound(WIFE), "row1")).toBe("replied");
     expect(mocks.runProspectAgent).toHaveBeenCalledTimes(1);
     expect(mocks.sendMetaWhatsapp).toHaveBeenCalled();
+  });
+
+  it("entrega al agente las instrucciones guardadas y los documentos de referencia", async () => {
+    const saved = serializeWhatsappAgentInstructions({
+      instructions: "Habla con tono cercano.",
+      documents: [{ id: "doc_123456", name: "precios.txt", content: "Consulta: $250." }],
+    });
+    if (!saved.ok) throw new Error(saved.error);
+    setup(connection({ instructions: saved.value.serialized }));
+
+    expect(await processWhatsappMessage("conn1", inbound(WIFE), "row1")).toBe("replied");
+    expect(mocks.runProspectAgent).toHaveBeenCalledWith(expect.objectContaining({
+      instructions: "Habla con tono cercano.",
+      knowledgeDocuments: [{ id: "doc_123456", name: "precios.txt", content: "Consulta: $250." }],
+    }));
   });
 
   it("ALLOWLIST: contacto fuera de la lista → se guarda y vinculado al chat, pero Vega calla", async () => {
