@@ -5,7 +5,7 @@ import { startImageFromDelivery, turnImageInputs } from "@/lib/vega/images/deliv
 import { classifyImageError, friendlyImageError, ImageProviderError, retryable } from "@/lib/vega/images/errors";
 import { buildImagePrompt, missingLines, textLines } from "@/lib/vega/images/prompt";
 import { createGatewayImageProvider, gatewayCost } from "@/lib/vega/images/providers/gateway";
-import { createImageProvider, selectImageProvider } from "@/lib/vega/images/providers";
+import { createImageProvider, fallbackImageRoute, selectImageProvider } from "@/lib/vega/images/providers";
 import { createOpenAIImageProvider } from "@/lib/vega/images/providers/openai";
 import type { ImageProvider, ImageRequest } from "@/lib/vega/images/providers/types";
 import { advanceImageGeneration, getImageForUser, type ImagesDb, monthSpendUsd, readImageFile, startImageGeneration } from "@/lib/vega/images/runner";
@@ -23,7 +23,7 @@ function request(overrides: Partial<ImageRequest> = {}): ImageRequest {
   return { prompt: "Flyer", aspect: "2:3", quality: "medium", references: [], abortSignal: new AbortController().signal, ...overrides };
 }
 
-function setup(options: { env?: Record<string, string>; provider?: ImageProvider | null; balance?: number } = {}) {
+function setup(options: { env?: Record<string, string>; provider?: ImageProvider | null; fallbackProvider?: ImageProvider | null; balance?: number } = {}) {
   const vegaImageGeneration = table(
     () => ({
       conversationId: null,
@@ -73,7 +73,7 @@ function setup(options: { env?: Record<string, string>; provider?: ImageProvider
           model: "openai/gpt-image-2",
           generate: vi.fn(async () => ({ data: png, mediaType: "image/png", model: "openai/gpt-image-2", costUsd: 0.041, inputTokens: 120, outputTokens: 1300 })),
         };
-  const deps = { db, env: { ...env, ...options.env }, now, provider, store, charge, refund, log: silent };
+  const deps = { db, env: { ...env, ...options.env }, now, provider, fallbackProvider: options.fallbackProvider, store, charge, refund, log: silent };
   return { db, vegaImageGeneration, vegaAction, store, blobs, charge, refund, provider, deps, balance: () => balance };
 }
 
@@ -102,6 +102,12 @@ describe("configuración de imágenes", () => {
     expect(imageModel("openai", openai)).toBe("gpt-image-2");
     expect(selectImageProvider(openai)?.id).toBe("openai");
     expect(selectImageProvider(env)?.id).toBe("gateway");
+  });
+
+  it("elige un segundo modelo de imagen del Gateway si el principal falla", () => {
+    expect(fallbackImageRoute("gateway", "openai/gpt-image-2", env)).toEqual({ provider: "gateway", model: "google/gemini-3-pro-image" });
+    expect(fallbackImageRoute("gateway", "google/gemini-3-pro-image", env)).toEqual({ provider: "gateway", model: "google/gemini-nano-banana-2.1" });
+    expect(fallbackImageRoute("openai", "gpt-image-2", { VEGA_IMAGE_PROVIDER: "openai", OPENAI_API_KEY: "sk", VEGA_AI_GATEWAY: "off" })).toBeNull();
   });
 
   it("calidad high por defecto; medium y low solo si se piden", () => {
@@ -215,8 +221,10 @@ describe("errores del proveedor", () => {
     expect(classifyImageError(error).kind).toBe(kind);
   });
 
-  it("los mensajes son en español y no se reintentan las reglas de contenido", () => {
+  it("los mensajes son accionables y no se reintentan las reglas de contenido", () => {
     expect(friendlyImageError("policy")).toMatch(/reglas de contenido/);
+    expect(friendlyImageError("quota")).toMatch(/cuota o límite de facturación/);
+    expect(friendlyImageError("auth")).toMatch(/configuración del servidor/);
     expect(retryable("policy")).toBe(false);
     expect(retryable("timeout")).toBe(true);
     expect(classifyImageError(new Error("x".repeat(2000))).detail.length).toBeLessThanOrEqual(400);
@@ -376,6 +384,26 @@ describe("generación: cobro, topes y reembolso", () => {
     expect(await advanceImageGeneration(id, ctx.deps)).toMatchObject({ status: "failed", error: friendlyImageError("timeout") });
     expect(generate).toHaveBeenCalledTimes(2);
     expect(ctx.refund).toHaveBeenCalledTimes(1);
+  });
+
+  it("usa un modelo Gateway alternativo tras un error de acceso y solo reembolsa si ambos fallan", async () => {
+    const primary = vi.fn(async () => {
+      throw Object.assign(new Error("model access denied"), { statusCode: 403 });
+    });
+    const fallback = vi.fn(async () => ({ data: png, mediaType: "image/png", model: "google/gemini-3-pro-image", costUsd: 0.144, inputTokens: 10, outputTokens: 20 }));
+    const ctx = setup({
+      provider: { id: "gateway", model: "openai/gpt-image-2", generate: primary },
+      fallbackProvider: { id: "gateway", model: "google/gemini-3-pro-image", generate: fallback },
+    });
+    const started = await start(ctx);
+    const id = started.ok ? started.image.id : "";
+
+    expect(await advanceImageGeneration(id, ctx.deps)).toMatchObject({ status: "queued" });
+    expect(primary).toHaveBeenCalledTimes(1);
+    expect(ctx.refund).not.toHaveBeenCalled();
+    expect(await advanceImageGeneration(id, ctx.deps)).toMatchObject({ status: "done" });
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(ctx.vegaImageGeneration.rows[0]).toMatchObject({ servedModel: "google/gemini-3-pro-image", refunded: false });
   });
 
   it("el revisor de texto marca las líneas que no salieron", async () => {

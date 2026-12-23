@@ -23,3 +23,13 @@ export function selectImageProvider(env: Env = process.env): ImageProvider | nul
   const id: ImageProviderId | null = imageProvider(env);
   return id ? createImageProvider(id, imageModel(id, env), env) : null;
 }
+
+/** Modelo alternativo en el Gateway cuando el principal no está disponible para esta cuenta. */
+export function fallbackImageRoute(provider: string, model: string, env: Env = process.env) {
+  if (!gatewayMode(env).enabled) return null;
+  const fallbackModel = model === "google/gemini-3-pro-image"
+    ? "google/gemini-nano-banana-2.1"
+    : "google/gemini-3-pro-image";
+  if (provider === "gateway" && fallbackModel === model) return null;
+  return { provider: "gateway" as const, model: fallbackModel };
+}

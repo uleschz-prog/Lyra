@@ -23,7 +23,7 @@ import {
 } from "@/lib/vega/images/config";
 import { classifyImageError, friendlyImageError, type ImageErrorKind, ImageProviderError, retryable } from "@/lib/vega/images/errors";
 import { buildImagePrompt } from "@/lib/vega/images/prompt";
-import { createImageProvider, type ImageProvider } from "@/lib/vega/images/providers";
+import { createImageProvider, fallbackImageRoute, type ImageProvider } from "@/lib/vega/images/providers";
 import { blobImageStore, extensionFor, type ImageStore, isImageBlobUrl } from "@/lib/vega/images/storage";
 import { checkImageText, type TextCheck } from "@/lib/vega/images/text-check";
 import { DEFAULT_TIMEZONE, zonedParts, zonedToUtc } from "@/lib/vega/schedule";
@@ -38,6 +38,8 @@ export type ImageDeps = {
   now?: () => Date;
   /** null = sin proveedor configurado. Por defecto, el que se guardó en la fila (según su formato). */
   provider?: ImageProvider | null;
+  /** Proveedor alternativo; se puede inyectar en pruebas. En producción se deriva del modelo guardado. */
+  fallbackProvider?: ImageProvider | null;
   store?: ImageStore;
   charge?: (userId: string, amount: number, description: string, key: string) => Promise<Charge>;
   refund?: (chargeId: string | null, reason: string) => Promise<void>;
@@ -333,7 +335,16 @@ export async function advanceImageGeneration(id: string, deps: ImageDeps): Promi
   const attempt = row.attempts + 1;
 
   const provider = deps.provider === undefined ? createImageProvider(row.provider, row.model, env) : deps.provider;
-  if (!provider) return fail(db, row, "auth", "sin proveedor configurado", deps, now);
+  const fallbackRoute = fallbackImageRoute(row.provider, row.model, env);
+  const fallbackProvider = deps.fallbackProvider === undefined
+    ? deps.provider === undefined && fallbackRoute
+      ? createImageProvider(fallbackRoute.provider, fallbackRoute.model, env)
+      : null
+    : deps.fallbackProvider;
+  const canFallback = Boolean(fallbackProvider);
+  const useFallback = attempt > 1 && canFallback && row.errorKind !== null && row.errorKind !== "policy" && row.errorKind !== "storage";
+  const activeProvider = useFallback ? fallbackProvider : provider;
+  if (!activeProvider) return fail(db, row, "auth", "sin proveedor configurado", deps, now);
   const store = deps.store ?? blobImageStore;
   const started = Date.now();
   const aspect = asAspect(row.aspectRatio);
@@ -347,7 +358,7 @@ export async function advanceImageGeneration(id: string, deps: ImageDeps): Promi
       }),
     );
     const prompt = buildImagePrompt({ description: row.prompt, exactText: row.exactText ?? undefined, aspect });
-    const result = await provider.generate({
+    const result = await activeProvider.generate({
       prompt,
       aspect,
       quality: row.quality === "low" || row.quality === "high" ? row.quality : "medium",
@@ -384,7 +395,7 @@ export async function advanceImageGeneration(id: string, deps: ImageDeps): Promi
     const view = imageView(updated);
     log.info("[Vega imágenes] lista", {
       id: row.id,
-      provider: provider.id,
+      provider: activeProvider.id,
       model: result.model,
       attempt,
       ms: Date.now() - started,
@@ -399,15 +410,16 @@ export async function advanceImageGeneration(id: string, deps: ImageDeps): Promi
     const classified = classifyImageError(error);
     log.warn("[Vega imágenes] falló el proveedor", {
       id: row.id,
-      provider: provider.id,
-      model: provider.model,
+      provider: activeProvider.id,
+      model: activeProvider.model,
       attempt,
       kind: classified.kind,
       status: classified.status ?? null,
       ms: Date.now() - started,
       detail: classified.detail,
     });
-    if (retryable(classified.kind) && attempt < settings.maxAttempts) {
+    const tryFallbackNext = canFallback && classified.kind !== "policy" && classified.kind !== "storage";
+    if ((retryable(classified.kind) || tryFallbackNext) && attempt < settings.maxAttempts) {
       const updated = (await db.vegaImageGeneration.update({
         where: { id: row.id },
         data: { status: "queued", errorKind: classified.kind, error: classified.detail.slice(0, 500), lockedUntil: null },

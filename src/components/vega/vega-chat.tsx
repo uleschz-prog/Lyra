@@ -1065,7 +1065,7 @@ export function VegaChat({
             {files.length > 0 && activeAgent?.isDefault ? (
               <p className="px-3 pb-1 text-xs leading-5 text-[#5C5854] dark:text-[#9B96AC]">
                 Para agregar estos archivos al agente de WhatsApp, escribe: «Agrégalos a las instrucciones de mi agente de WhatsApp».
-                Admite texto, Word y Excel; PDF e imágenes aún no.
+                Admite texto, Word, Excel, PDF e imágenes; PDF e imágenes se transcriben al importarlos.
               </p>
             ) : null}
             {linkOpen ? (
