@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { runUserTool, toolFailure } from "@/lib/ai/composio-user";
 import { searchWeb, type WebResult } from "@/lib/ai/search";
 import { appToolNames, appTools, executeAppAction, runAppTool, type AppDraft } from "@/lib/vega/app-tools";
@@ -11,6 +13,7 @@ import { runXTool, xToolNames, xTools } from "@/lib/vega/x/tools";
 import type { AgentScope } from "@/lib/vega/agent-scope";
 import { forgetMemory, MEMORY_MAX_LENGTH, saveMemory, searchMemories } from "@/lib/vega/memory";
 import { memoryKindLabels, parseKind } from "@/lib/vega/memory-logic";
+import type { ReadyAttachment } from "@/lib/vega/attachments";
 import { saveVegaProfile } from "@/lib/vega/profile";
 import { DEFAULT_TIMEZONE, isValidTimezone, MIN_INTERVAL_MINUTES } from "@/lib/vega/schedule";
 import {
@@ -32,6 +35,15 @@ import { backgroundJobDeclaration, type JobDraft } from "@/lib/vega/jobs-core";
 import { builderEnabled, builderPrice } from "@/lib/builder/config";
 import { imagesEnabled } from "@/lib/vega/images/config";
 import { imageToolDeclaration, imageToolName, parseImageArgs, type ImageDraft as ImageGenerationDraft } from "@/lib/vega/images/tool";
+import {
+  appendReplyInstructions,
+} from "@/lib/whatsapp/reply-settings";
+import {
+  explicitlyRequestsWhatsappAgentUpdate,
+  isWhatsappKnowledgeFile,
+  MAX_WHATSAPP_INSTRUCTIONS_CHARS,
+  MAX_WHATSAPP_KNOWLEDGE_CHARS,
+} from "@/lib/whatsapp/instructions";
 export type { ImageGenerationDraft };
 
 export type ActionKind =
@@ -88,7 +100,7 @@ const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const localDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
 
 /** Herramientas que no cobran el extra de créditos. */
-export const freeTools = new Set(["recordar", "olvidar", "buscar_memoria", "programar_rutina", "ver_rutinas", "pausar_rutina", "reanudar_rutina", "borrar_rutina", "preparar_whatsapp", "no_molestar_whatsapp", "actualizar_perfil", "listar_archivos", "buscar_archivos", "leer_archivo", "escribir_archivo", "ver_comandos", "pedir_conexion", "configurar_monitor_x", "trabajo_en_segundo_plano", "delegar_a_agente", "abrir_proyecto"]);
+export const freeTools = new Set(["recordar", "olvidar", "buscar_memoria", "programar_rutina", "ver_rutinas", "pausar_rutina", "reanudar_rutina", "borrar_rutina", "preparar_whatsapp", "actualizar_agente_whatsapp", "no_molestar_whatsapp", "actualizar_perfil", "listar_archivos", "buscar_archivos", "leer_archivo", "escribir_archivo", "ver_comandos", "pedir_conexion", "configurar_monitor_x", "trabajo_en_segundo_plano", "delegar_a_agente", "abrir_proyecto"]);
 const taskTools: FunctionDeclaration[] = [
   {
     name: "programar_rutina",
@@ -207,6 +219,24 @@ export function vegaTools(connections: VegaConnections, webSearch: boolean): Fun
         required: ["mensaje"],
       },
     },
+    ...(connections.whatsapp
+      ? [{
+          name: "actualizar_agente_whatsapp",
+          description:
+            "Agrega información a la configuración del agente automático de WhatsApp Business del socio. Úsala solo cuando el socio lo pida explícitamente y conserva lo que ya existe. Para archivos con un prompt, rol, tono, reglas o comportamiento, elige tipo_archivo=instrucciones para guardarlos como instrucciones activas del agente; para FAQ y datos del negocio, elige tipo_archivo=conocimiento para guardarlos como referencia. El servidor importa los adjuntos legibles de este mensaje. No la uses solo porque el socio adjuntó algo.",
+          parameters: {
+            type: "object",
+            properties: {
+              instrucciones: { type: "string", description: "Texto nuevo que el socio pidió agregar a las instrucciones. No copies aquí los archivos adjuntos; el servidor los guarda directamente." },
+              tipo_archivo: {
+                type: "string",
+                enum: ["instrucciones", "conocimiento"],
+                description: "Elige instrucciones para archivos con reglas, tono, rol o prompt; conocimiento para FAQ y datos del negocio como precios, servicios y horarios.",
+              },
+            },
+          },
+        } satisfies FunctionDeclaration]
+      : []),
     {
       name: "listar_archivos",
       description:
@@ -471,7 +501,12 @@ export type ToolOutcome =
   | { kind: "invalid"; response: Record<string, unknown> };
 
 /** Contexto del turno: con `scope`, memoria y rutinas son las del agente que contesta. */
-export type ToolContext = { scope?: AgentScope | null };
+export type ToolContext = {
+  scope?: AgentScope | null;
+  source?: string;
+  userMessage?: string;
+  attachments?: ReadyAttachment[];
+};
 
 export async function runVegaTool(userId: string, name: string, args: Record<string, unknown>, ctx: ToolContext = {}): Promise<ToolOutcome> {
   const scope = ctx.scope ?? null;
@@ -544,6 +579,70 @@ export async function runVegaTool(userId: string, name: string, args: Record<str
     });
     if (!saved.ok) return { kind: "invalid", response: { error: saved.error } };
     return { kind: "result", status: "Actualicé el perfil del socio", response: { perfil: saved.profile } };
+  }
+
+  if (name === "actualizar_agente_whatsapp") {
+    if (ctx.source !== "chat" || !ctx.scope?.isDefault) {
+      return { kind: "invalid", response: { error: "Esta acción solo se puede hacer desde el chat principal de Vega." } };
+    }
+    if (!explicitlyRequestsWhatsappAgentUpdate(ctx.userMessage ?? "")) {
+      return { kind: "invalid", response: { error: "Pídele al socio que solicite explícitamente agregar o cambiar instrucciones del agente de WhatsApp en su mensaje." } };
+    }
+    if (args.instrucciones !== undefined && typeof args.instrucciones !== "string") {
+      return { kind: "invalid", response: { error: "Las nuevas instrucciones deben ser texto." } };
+    }
+    if (args.tipo_archivo !== undefined && args.tipo_archivo !== "instrucciones" && args.tipo_archivo !== "conocimiento") {
+      return { kind: "invalid", response: { error: "Elige si el archivo contiene instrucciones o datos de referencia." } };
+    }
+
+    const attachments = ctx.attachments ?? [];
+    const documents: { id: string; name: string; content: string }[] = [];
+    const fileInstructions: string[] = [];
+    const fileMode = args.tipo_archivo === "conocimiento" ? "conocimiento" : "instrucciones";
+    for (const attachment of attachments) {
+      if (attachment.kind !== "file" || attachment.inline || !isWhatsappKnowledgeFile(attachment.name)) {
+        return {
+          kind: "invalid",
+          response: { error: `No pude importar «${attachment.name}» como texto. Usa .txt, .md, .csv, .json, .docx o .xlsx; los PDF e imágenes no se admiten todavía.` },
+        };
+      }
+      const content = (attachment.knowledgeContent ?? attachment.excerpt).trim();
+      if (!content) return { kind: "invalid", response: { error: `No encontré texto en «${attachment.name}».` } };
+      const contentLimit = fileMode === "instrucciones" ? MAX_WHATSAPP_INSTRUCTIONS_CHARS : MAX_WHATSAPP_KNOWLEDGE_CHARS;
+      if (content.length > contentLimit) {
+        return {
+          kind: "invalid",
+          response: { error: `«${attachment.name}» supera ${contentLimit.toLocaleString("es-MX")} caracteres. Reduce el archivo y vuelve a adjuntarlo.` },
+        };
+      }
+      if (fileMode === "instrucciones") {
+        fileInstructions.push(`Instrucciones importadas de «${attachment.name}»:\n${content}`);
+      } else {
+        documents.push({ id: randomUUID(), name: attachment.name, content });
+      }
+    }
+
+    const saved = await appendReplyInstructions(userId, {
+      instructions: [
+        typeof args.instrucciones === "string" ? args.instrucciones : "",
+        ...fileInstructions,
+      ].filter(Boolean).join("\n\n"),
+      documents,
+    });
+    if (!saved.ok) return { kind: "invalid", response: { error: saved.error } };
+    const changed = saved.instructionsAdded || saved.documentsUpdated > 0;
+    return {
+      kind: "result",
+      status: changed
+        ? "Actualicé las instrucciones del agente automático de WhatsApp"
+        : "Esa instrucción y esos archivos ya estaban agregados al agente de WhatsApp",
+      response: {
+        actualizado: changed,
+        instrucciones_agregadas: saved.instructionsAdded,
+        archivos_importados_como: attachments.length ? fileMode : null,
+        archivos_agregados_o_actualizados: saved.documentsUpdated,
+      },
+    };
   }
 
   if (name === "programar_rutina") {

@@ -107,6 +107,13 @@ describe("límite de registro y OAuth", () => {
     expect((await checkAuthLimit(db, "oauth", { ip: "11.1.1.1" }, at(15))).allowed).toBe(true);
   });
 
+  it("agentes: limita por visitante y agente sin bloquear otros agentes", async () => {
+    const { db } = memoryAttempts();
+    for (let i = 0; i < 10; i++) await recordAuthAttempt(db, "agent", { ip: "11.1.1.2", id: "agente-a" }, at(0), false);
+    expect((await checkAuthLimit(db, "agent", { ip: "11.1.1.2", id: "agente-a" }, at(1))).allowed).toBe(false);
+    expect((await checkAuthLimit(db, "agent", { ip: "11.1.1.2", id: "agente-b" }, at(1))).allowed).toBe(true);
+  });
+
   it("los valores pedidos están configurados", () => {
     expect(authLimits.login).toContainEqual({ scope: "ip+id", max: 5, windowMs: 15 * 60_000 });
     expect(authLimits.login).toContainEqual({ scope: "ip", max: 20, windowMs: 60 * 60_000 });

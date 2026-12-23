@@ -32,6 +32,10 @@ describe("publicar", () => {
     fake.addProject({ id: "projectaaaa1", userId: "u1" });
     fake.addProject({ id: "projectbbbb2", userId: "u2" });
     fake.addProject({ id: "agentecccc3", userId: "u1", kind: "agente" }, 1);
+    fake.versions.find((version) => version.projectId === "agentecccc3")!.files = [{
+      path: "agente.json",
+      content: JSON.stringify({ nombre: "Luna", mision: "Atención de clientes.", prompt: "Contesta con amabilidad." }),
+    }];
     return { ...fake, db: fake.db as unknown as PublishDb };
   }
 
@@ -45,13 +49,28 @@ describe("publicar", () => {
     expect(await getPublishState(db, "u1", "projectaaaa1")).toMatchObject({ versionNumber: 1 });
   });
 
-  it("no publica agentes, versiones inexistentes ni direcciones ajenas", async () => {
+  it("publica agentes y rechaza versiones inexistentes o direcciones ajenas", async () => {
     const { db } = setup();
-    expect((await publishProject(db, { userId: "u1", projectId: "agentecccc3", slug: "mi-agente", versionNumber: 1, indexable: false })).ok).toBe(false);
+    const agent = await publishProject(db, { userId: "u1", projectId: "agentecccc3", slug: "mi-agente", versionNumber: 1, indexable: false });
+    expect(agent.ok).toBe(true);
+    expect(await findPublished(db, "mi-agente")).toMatchObject({ kind: "agente", ownerId: "u1" });
     expect((await publishProject(db, { userId: "u1", projectId: "projectaaaa1", slug: "taqueria", versionNumber: 9, indexable: false })).ok).toBe(false);
     await publishProject(db, { userId: "u2", projectId: "projectbbbb2", slug: "ocupada", versionNumber: 1, indexable: false });
     const taken = await publishProject(db, { userId: "u1", projectId: "projectaaaa1", slug: "ocupada", versionNumber: 1, indexable: false });
     expect(taken).toEqual({ ok: false, error: "Esa dirección ya la usa otro sitio. Prueba con otra." });
+  });
+
+  it("no publica un agente sin configuración de IA", async () => {
+    const fake = setup();
+    fake.versions.find((version) => version.projectId === "agentecccc3")!.files = [];
+    const result = await publishProject(fake.db as unknown as PublishDb, {
+      userId: "u1",
+      projectId: "agentecccc3",
+      slug: "mi-agente",
+      versionNumber: 1,
+      indexable: false,
+    });
+    expect(result).toMatchObject({ ok: false, error: "Esta versión no contiene una configuración válida para publicar el agente." });
   });
 
   it("sirve solo lo publicado y deja de servirlo al despublicar o borrar", async () => {

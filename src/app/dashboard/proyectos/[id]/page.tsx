@@ -11,7 +11,7 @@ import { PublishPanel } from "@/components/projects/publish-panel";
 import { RestoreVersionButton } from "@/components/projects/restore-version-button";
 import { brand } from "@/config/brand";
 import { getCurrentUser } from "@/lib/auth/profile";
-import { hasReadySite } from "@/lib/projects/handoff";
+import { canPublishProject, hasReadySite } from "@/lib/projects/handoff";
 import { LIVE_APP_MONTHLY_FEE, liveAppsAvailable } from "@/lib/liveapps/config";
 import { gameSpaceSchema, topScores } from "@/lib/games/leaderboard";
 import { gameManifestFromFiles } from "@/lib/games/spec";
@@ -54,7 +54,7 @@ export default async function ProjectPage({
   const project = await getProject(user.id, id).catch(() => null);
   if (!project || project.versions.length === 0) notFound();
 
-  const publish = hasReadySite(project.kind) ? await getPublishState(getPrisma(), user.id, project.id).catch(() => null) : null;
+  const publish = canPublishProject(project.kind) ? await getPublishState(getPrisma(), user.id, project.id).catch(() => null) : null;
   const unreadLeads = project.kind === "sitio" ? await countUnreadLeads(user.id, project.id).catch(() => 0) : 0;
   // Datos en vivo (apps): el panel aparece si ya hay espacio o si la cuenta puede activarlo.
   const liveOverview = project.kind === "app" ? await spaceOverview(getPrisma(), user.id, project.id).catch(() => null) : null;
@@ -150,8 +150,8 @@ export default async function ProjectPage({
         </section>
 
         <div className="space-y-4">
-          {hasReadySite(project.kind) ? (
-            <PublishPanel projectId={project.id} title={project.title} versions={project.versions.map((version) => version.number)} initial={publish} origin={origin} />
+          {canPublishProject(project.kind) ? (
+            <PublishPanel projectId={project.id} title={project.title} kind={project.kind} versions={project.versions.map((version) => version.number)} initial={publish} origin={origin} />
           ) : null}
           {game ? (
             <GameLeaderboardPanel

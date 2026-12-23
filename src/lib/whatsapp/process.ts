@@ -11,6 +11,7 @@ import { prepareVegaTurn, runVegaTurn } from "@/lib/vega/turn";
 import { normalizePhone } from "@/lib/whatsapp/crypto";
 import { isWhatsappOptOut, type WhatsappInbound } from "@/lib/whatsapp/parse";
 import { samePhone } from "@/lib/whatsapp/phone";
+import { parseWhatsappAgentInstructions } from "@/lib/whatsapp/instructions";
 import { replyGate } from "@/lib/whatsapp/reply-rules";
 import { findChatByPhone } from "@/lib/whatsapp/reply-settings";
 import { sendMetaWhatsapp } from "@/lib/whatsapp/meta-business";
@@ -254,9 +255,11 @@ async function handleProspect(connection: WhatsappConnection, inbound: WhatsappI
     take: 20,
     select: { direction: true, senderType: true, text: true },
   });
+  const agentInstructions = parseWhatsappAgentInstructions(connection.instructions);
   const generated = await runProspectAgent({
     ownerName: connection.user.name,
-    instructions: connection.instructions,
+    instructions: agentInstructions.instructions,
+    knowledgeDocuments: agentInstructions.documents,
     contactName: chat.name ?? chat.phone,
     campaign: null,
     stage: chat.stage,

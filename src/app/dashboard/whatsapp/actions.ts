@@ -1,18 +1,26 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 
 import { forgetConnections } from "@/lib/ai/composio-user";
 import { getCurrentUser } from "@/lib/auth/profile";
 import { canUseVega } from "@/lib/vega/access";
+import { prepareAttachments } from "@/lib/vega/attachments";
 import { connectManualWhatsapp, manualConnectionStatus, testManualWhatsapp } from "@/lib/whatsapp/manual-connection";
 import { disconnectMetaWhatsapp } from "@/lib/whatsapp/meta-business";
+import {
+  isWhatsappKnowledgeFile,
+  MAX_WHATSAPP_KNOWLEDGE_CHARS,
+  MAX_WHATSAPP_KNOWLEDGE_FILE_BYTES,
+} from "@/lib/whatsapp/instructions";
 import {
   addReplyContact,
   getReplySettings,
   removeReplyContact,
   setHandoffHours,
+  setReplyInstructions,
   setReplyMode,
   setVegaPaused,
   type ReplySettingsView,
@@ -84,6 +92,45 @@ export async function saveVegaPaused(paused: boolean) {
 
 export async function saveHandoffHours(hours: number) {
   return mutateRules((userId) => setHandoffHours(userId, hours));
+}
+
+export async function saveWhatsappInstructions(configuration: unknown) {
+  return mutateRules((userId) => setReplyInstructions(userId, configuration));
+}
+
+export async function extractWhatsappKnowledgeFile(raw: unknown) {
+  const user = await whatsappUser();
+  if (!user) return { ok: false as const, error: MEMBERSHIP_ERROR };
+  const settings = await getReplySettings(user.id);
+  if (!settings.connected) return { ok: false as const, error: "Conecta primero tu WhatsApp." };
+
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false as const, error: "El archivo no tiene un formato válido." };
+  const file = raw as Record<string, unknown>;
+  const name = typeof file.name === "string" ? file.name.split(/[/\\]/).pop()?.slice(0, 120) ?? "" : "";
+  const mime = typeof file.mime === "string" ? file.mime.slice(0, 120) : "";
+  const data = typeof file.data === "string" ? file.data : "";
+  if (!isWhatsappKnowledgeFile(name)) {
+    return { ok: false as const, error: "Usa archivos .txt, .md, .csv, .json, .docx o .xlsx. Los PDF aún no se pueden importar como texto." };
+  }
+  if (!data || data.length > Math.ceil(MAX_WHATSAPP_KNOWLEDGE_FILE_BYTES / 3) * 4 + 8) {
+    return { ok: false as const, error: "El archivo está vacío o supera el límite de 450 KB." };
+  }
+  if (Buffer.from(data, "base64").byteLength > MAX_WHATSAPP_KNOWLEDGE_FILE_BYTES) {
+    return { ok: false as const, error: "El archivo supera el límite de 450 KB." };
+  }
+
+  const parsed = await prepareAttachments([{ kind: "file", name, mime, data }]);
+  if (!parsed.ok) return { ok: false as const, error: parsed.error };
+  const document = parsed.items[0];
+  if (!document || document.inline) {
+    return { ok: false as const, error: "No pude extraer texto de ese archivo. Usa .txt, .md, .csv, .json, .docx o .xlsx." };
+  }
+  const content = (document.knowledgeContent ?? document.excerpt).trim();
+  if (!content) return { ok: false as const, error: `No encontré texto en «${document.name}».` };
+  if (content.length > MAX_WHATSAPP_KNOWLEDGE_CHARS) {
+    return { ok: false as const, error: `El texto de «${document.name}» supera el límite de ${MAX_WHATSAPP_KNOWLEDGE_CHARS.toLocaleString("es-MX")} caracteres. Divide el archivo o reduce su contenido.` };
+  }
+  return { ok: true as const, document: { id: randomUUID(), name: document.name, content } };
 }
 
 export async function addReplyRuleContact(input: { phone: string; label?: string }) {

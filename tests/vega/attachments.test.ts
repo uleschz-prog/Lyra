@@ -57,11 +57,25 @@ describe("adjuntos de Vega", () => {
     if (!ready.ok) return;
     expect(ready.items).toHaveLength(4);
     expect(ready.items[0]?.excerpt).toContain("María López");
+    expect(ready.items[0]?.knowledgeContent).toBe("María López, limpieza, 10:30.");
     expect(ready.items[2]?.excerpt).toContain("Citas de la clínica");
+    expect(ready.items[2]?.knowledgeContent).toContain("Citas de la clínica");
     expect(ready.items[3]?.inline?.mimeType).toBe("image/png");
     const meta = attachmentMeta(ready.items);
     expect(excerptsFromMeta(meta)).toContain("Citas de la clínica");
     expect(attachmentChips(meta).map((item) => item.name)).toEqual(["notas.txt", "lista.csv", "clinica.docx", "logo.png"]);
+  });
+
+  it("conserva el texto completo de un archivo más largo que el extracto del chat", async () => {
+    const content = "dato de referencia\n".repeat(700);
+    const ready = await prepareAttachments(
+      [{ kind: "file", name: "prompt.md", mime: "text/markdown", text: content }],
+      { resolveHost: open },
+    );
+    expect(ready.ok).toBe(true);
+    if (!ready.ok) return;
+    expect(ready.items[0]?.excerpt.length).toBeLessThan(content.length);
+    expect(ready.items[0]?.knowledgeContent).toBe(content.trim());
   });
 
   it("abre varios enlaces y rechaza los privados", async () => {
