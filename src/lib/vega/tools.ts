@@ -14,6 +14,7 @@ import type { AgentScope } from "@/lib/vega/agent-scope";
 import { forgetMemory, MEMORY_MAX_LENGTH, saveMemory, searchMemories } from "@/lib/vega/memory";
 import { memoryKindLabels, parseKind } from "@/lib/vega/memory-logic";
 import type { ReadyAttachment } from "@/lib/vega/attachments";
+import type { ModelUsage } from "@/lib/vega/usage";
 import { saveVegaProfile } from "@/lib/vega/profile";
 import { DEFAULT_TIMEZONE, isValidTimezone, MIN_INTERVAL_MINUTES } from "@/lib/vega/schedule";
 import {
@@ -40,8 +41,9 @@ import {
 } from "@/lib/whatsapp/reply-settings";
 import {
   explicitlyRequestsWhatsappAgentUpdate,
-  isWhatsappKnowledgeFile,
+  isWhatsappImportFile,
   MAX_WHATSAPP_INSTRUCTIONS_CHARS,
+  MAX_WHATSAPP_KNOWLEDGE_FILES,
   MAX_WHATSAPP_KNOWLEDGE_CHARS,
 } from "@/lib/whatsapp/instructions";
 export type { ImageGenerationDraft };
@@ -498,7 +500,7 @@ export type ToolOutcome =
   | { kind: "result"; response: Record<string, unknown>; status: string; sources?: WebResult[] }
   | { kind: "action"; action: ActionKind; payload: ActionPayload; summary: string }
   | { kind: "delivery"; action: ActionKind; payload: ActionPayload; summary: string; modelNote: string; status?: "running" | "done" }
-  | { kind: "invalid"; response: Record<string, unknown> };
+  | { kind: "invalid"; response: Record<string, unknown>; modelUsages?: ModelUsage[] };
 
 /** Contexto del turno: con `scope`, memoria y rutinas son las del agente que contesta. */
 export type ToolContext = {
@@ -598,23 +600,23 @@ export async function runVegaTool(userId: string, name: string, args: Record<str
     const attachments = ctx.attachments ?? [];
     const documents: { id: string; name: string; content: string }[] = [];
     const fileInstructions: string[] = [];
+    const invalid = (error: string): ToolOutcome => ({ kind: "invalid", response: { error } });
     const fileMode = args.tipo_archivo === "conocimiento" ? "conocimiento" : "instrucciones";
+    if (fileMode === "conocimiento" && attachments.length > MAX_WHATSAPP_KNOWLEDGE_FILES) {
+      return invalid(`Puedes importar hasta ${MAX_WHATSAPP_KNOWLEDGE_FILES} archivos de conocimiento por vez.`);
+    }
+    if (attachments.filter((attachment) => attachment.inline).length > MAX_WHATSAPP_KNOWLEDGE_FILES) {
+      return invalid(`Puedes importar hasta ${MAX_WHATSAPP_KNOWLEDGE_FILES} PDF o imágenes por vez.`);
+    }
     for (const attachment of attachments) {
-      if (attachment.kind !== "file" || attachment.inline || !isWhatsappKnowledgeFile(attachment.name)) {
-        return {
-          kind: "invalid",
-          response: { error: `No pude importar «${attachment.name}» como texto. Usa .txt, .md, .csv, .json, .docx o .xlsx; los PDF e imágenes no se admiten todavía.` },
-        };
+      if (attachment.kind !== "file" || !isWhatsappImportFile(attachment.name)) {
+        return invalid(`No puedo importar «${attachment.name}». Usa texto, Word, Excel, PDF o una imagen.`);
       }
+      if (attachment.inline && !attachment.knowledgeContent) return invalid(`No pude extraer texto de «${attachment.name}».`);
       const content = (attachment.knowledgeContent ?? attachment.excerpt).trim();
-      if (!content) return { kind: "invalid", response: { error: `No encontré texto en «${attachment.name}».` } };
+      if (!content) return invalid(`No encontré texto en «${attachment.name}».`);
       const contentLimit = fileMode === "instrucciones" ? MAX_WHATSAPP_INSTRUCTIONS_CHARS : MAX_WHATSAPP_KNOWLEDGE_CHARS;
-      if (content.length > contentLimit) {
-        return {
-          kind: "invalid",
-          response: { error: `«${attachment.name}» supera ${contentLimit.toLocaleString("es-MX")} caracteres. Reduce el archivo y vuelve a adjuntarlo.` },
-        };
-      }
+      if (content.length > contentLimit) return invalid(`«${attachment.name}» supera ${contentLimit.toLocaleString("es-MX")} caracteres. Reduce el archivo y vuelve a adjuntarlo.`);
       if (fileMode === "instrucciones") {
         fileInstructions.push(`Instrucciones importadas de «${attachment.name}»:\n${content}`);
       } else {
@@ -629,7 +631,7 @@ export async function runVegaTool(userId: string, name: string, args: Record<str
       ].filter(Boolean).join("\n\n"),
       documents,
     });
-    if (!saved.ok) return { kind: "invalid", response: { error: saved.error } };
+    if (!saved.ok) return invalid(saved.error);
     const changed = saved.instructionsAdded || saved.documentsUpdated > 0;
     return {
       kind: "result",

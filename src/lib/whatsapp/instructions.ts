@@ -87,9 +87,13 @@ export function isWhatsappKnowledgeFile(name: string) {
   return /\.(txt|md|csv|json|docx|xlsx)$/i.test(name);
 }
 
+export function isWhatsappImportFile(name: string) {
+  return isWhatsappKnowledgeFile(name) || /\.(pdf|png|jpe?g|webp|gif)$/i.test(name);
+}
+
 export function explicitlyRequestsWhatsappAgentUpdate(message: string) {
   const normalized = message.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
-  const asksToChange = /\b(?:agreg\w*|anad\w*|incorpor\w*|actualiz\w*|configur\w*|guard\w*|sub\w*|cambi\w*|modific\w*|aplic\w*|pon\w*|met\w*|usa\w*|utiliz\w*)\b/.test(normalized);
+  const asksToChange = /\b(?:agreg\w*|anad\w*|incorpor\w*|import\w*|actualiz\w*|configur\w*|guard\w*|sub\w*|cambi\w*|modific\w*|aplic\w*|pon\w*|met\w*|usa\w*|utiliz\w*)\b/.test(normalized);
   const mentionsWhatsapp = /\bwhats\s*app\b/.test(normalized);
   return asksToChange && mentionsWhatsapp;
 }

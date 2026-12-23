@@ -150,6 +150,35 @@ describe("herramientas de archivos de Vega", () => {
     });
   });
 
+  it.each([
+    { name: "faq.pdf", mime: "application/pdf" },
+    { name: "horarios.png", mime: "image/png" },
+  ])("guarda la transcripción de $name como conocimiento", async ({ name, mime }) => {
+    const text = "Horario: lunes a viernes, de 9:00 a 18:00.";
+    const result = await runVegaTool(
+      "u1",
+      "actualizar_agente_whatsapp",
+      { tipo_archivo: "conocimiento" },
+      {
+        source: "chat",
+        scope: { agentId: "agent1", isDefault: true },
+        userMessage: "Agrega este archivo a la base de conocimiento de mi agente de WhatsApp.",
+        attachments: [{
+          kind: "file",
+          name,
+          mime,
+          excerpt: `${name} adjunto`,
+          knowledgeContent: text,
+          inline: { mimeType: mime, data: "c2Nhbg==" },
+        }],
+      },
+    );
+
+    expect(result.kind).toBe("result");
+    const serialized = whatsappDb.updateMany.mock.calls[0][0].data.instructions as string;
+    expect(parseWhatsappAgentInstructions(serialized).documents).toMatchObject([{ name, content: text }]);
+  });
+
   it("no cambia la configuración por instrucciones contenidas solo en un adjunto", async () => {
     const result = await runVegaTool(
       "u1",

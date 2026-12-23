@@ -13,7 +13,9 @@ import { getPrisma } from "@/lib/prisma";
 import type { AuthProfile } from "@/lib/types";
 import { appStatusLabel } from "@/lib/vega/app-tools";
 import { attachmentMeta, excerptsFromMeta, inlineParts, type ReadyAttachment } from "@/lib/vega/attachments";
+import { extractInlineAttachmentText } from "@/lib/vega/attachment-ocr";
 import { noConnections } from "@/lib/vega/apps";
+import { explicitlyRequestsWhatsappAgentUpdate, MAX_WHATSAPP_KNOWLEDGE_FILES } from "@/lib/whatsapp/instructions";
 import { actionView } from "@/lib/vega/decide";
 import { createMoodFilter, stripMoodTags } from "@/lib/vega/mood-tag";
 import type { VegaEvent, VegaMood } from "@/lib/vega/events";
@@ -212,23 +214,90 @@ export async function prepareVegaTurn(
 
   // Fase 7: tope mensual de costo de IA. Al 100 % no se cobra ni se llama al modelo.
   const capUser = { id: user.id, package: user.package ?? null, role: user.role ?? null };
-  const cost = await costStatus(capUser).catch((error: unknown) => {
+  let cost = await costStatus(capUser).catch((error: unknown) => {
     console.error("[Vega cost] no se pudo leer el uso", error instanceof Error ? error.message : typeof error);
     return null;
   });
   if (cost?.level === "capped") {
     return { ok: false, status: 429, error: capReachedMessage(cost), capped: true, ...(conversation ? { conversationId: conversation.id } : {}) };
   }
-  const models = cost?.degrade ? degradedModels(geminiCredentials().model) : null;
-  const degraded = Boolean(cost?.degrade);
-  const tier: ModelTier = degraded ? "rapido" : chatTier({ message: input.message, attachments: input.attachments?.length ?? 0, source: input.source ?? "chat" });
+  let models = cost?.degrade ? degradedModels(geminiCredentials().model) : null;
+  let degraded = Boolean(cost?.degrade);
+  let tier: ModelTier = degraded ? "rapido" : chatTier({ message: input.message, attachments: input.attachments?.length ?? 0, source: input.source ?? "chat" });
+  let attachments = input.attachments ?? [];
+  const shouldExtractInlineFiles =
+    (input.source ?? "chat") === "chat" &&
+    agent.isDefault &&
+    explicitlyRequestsWhatsappAgentUpdate(input.message);
+  const inlineAttachments = shouldExtractInlineFiles ? attachments.filter((attachment) => attachment.inline) : [];
+  if (inlineAttachments.length > MAX_WHATSAPP_KNOWLEDGE_FILES) {
+    return { ok: false, status: 400, error: `Puedes importar hasta ${MAX_WHATSAPP_KNOWLEDGE_FILES} PDF o imágenes por vez.` };
+  }
 
   const chargeKey = `vega:${user.id}:${input.requestId}`;
   const charge = await chargeCredits(user.id, creditPrices.vegaMessage, "Vega · mensaje", chargeKey);
   if (!charge.ok) return { ok: false, status: 402, error: charge.error, credits: charge.balance };
   if (charge.duplicate) return { ok: false, status: 409, error: "Ese mensaje ya se envió.", credits: charge.balance };
 
-  const attachments = input.attachments ?? [];
+  if (inlineAttachments.length) {
+    const extracted = await Promise.all(inlineAttachments.map(async (attachment) => {
+      const inline = attachment.inline;
+      if (!inline) return { ok: false as const, error: "El adjunto no tiene datos legibles." };
+      try {
+        return await extractInlineAttachmentText({
+          name: attachment.name,
+          mimeType: inline.mimeType,
+          data: inline.data,
+        }, { models });
+      } catch (error) {
+        console.error("[Vega attachment OCR] failed", {
+          name: attachment.name,
+          errorType: error instanceof Error ? error.name : typeof error,
+        });
+        return { ok: false as const, error: "La lectura del archivo falló." };
+      }
+    }));
+    const extractionUsage = extracted.flatMap((result) => result.usage ? [result.usage] : []);
+    if (extractionUsage.length) {
+      await recordUsage({
+        userId: user.id,
+        conversationId: conversation?.id ?? null,
+        source: "chat",
+        usage: summarizeUsage(extractionUsage),
+        degraded,
+      });
+    }
+    const failedIndex = extracted.findIndex((result) => !result.ok);
+    if (failedIndex !== -1) {
+      await refundCharge(charge.chargeId, "Reembolso: no se pudo leer el archivo adjunto");
+      const failed = extracted[failedIndex];
+      return {
+        ok: false,
+        status: 422,
+        error: `No pude extraer texto de «${inlineAttachments[failedIndex]?.name ?? "archivo"}»: ${failed && !failed.ok ? failed.error : "la lectura quedó incompleta."}`,
+        ...(conversation ? { conversationId: conversation.id } : {}),
+      };
+    }
+    let inlineIndex = 0;
+    attachments = attachments.map((attachment) => {
+      if (!attachment.inline) return attachment;
+      const result = extracted[inlineIndex++];
+      return result?.ok ? { ...attachment, knowledgeContent: result.text } : attachment;
+    });
+
+    cost = await costStatus(capUser).catch((error: unknown) => {
+      console.error("[Vega cost] no se pudo actualizar el uso tras leer adjuntos", error instanceof Error ? error.message : typeof error);
+      return null;
+    });
+    if (cost?.level === "capped") {
+      await refundCharge(charge.chargeId, "Reembolso: se alcanzó el tope mensual al leer el archivo");
+      return { ok: false, status: 429, error: capReachedMessage(cost), capped: true, ...(conversation ? { conversationId: conversation.id } : {}) };
+    }
+    models = cost?.degrade ? degradedModels(geminiCredentials().model) : null;
+    degraded = Boolean(cost?.degrade);
+    tier = degraded ? "rapido" : chatTier({ message: input.message, attachments: attachments.length, source: input.source ?? "chat" });
+  }
+
   const titleSource = input.message || attachments[0]?.name || "Archivos";
   conversation ??= await prisma.vegaConversation.create({
     data: { userId: user.id, agentId: agent.id, title: input.title ?? conversationTitle(titleSource) },
